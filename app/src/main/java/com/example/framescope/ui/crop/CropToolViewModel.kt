@@ -75,7 +75,8 @@ data class CropToolUiState(
     val canRedo: Boolean = false,
     val canReset: Boolean = false,
     val isVideoPlaying: Boolean = false,
-    val isVideoMuted: Boolean = false,
+    val videoVolume: Float = 1f,
+    val outsideOverlayOpacity: Float = 0.35f,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
     val currentVideoPositionMs: Long = 0L,
@@ -500,6 +501,14 @@ class CropToolViewModel(
         }
     }
 
+    fun togglePreviewMode() {
+        if (_uiState.value.isPreviewMode) {
+            exitPreviewMode()
+        } else {
+            enterPreviewMode()
+        }
+    }
+
     fun refreshRecentProjects() {
         viewModelScope.launch {
             val items = projectsRepository.loadValidProjects()
@@ -689,7 +698,7 @@ class CropToolViewModel(
                         canRedo = false,
                         canReset = false,
                         isVideoPlaying = false,
-                        isVideoMuted = false,
+                        videoVolume = 1f,
                         trimStartMs = 0L,
                         trimEndMs = info.durationMs,
                         currentVideoPositionMs = 0L,
@@ -872,7 +881,7 @@ class CropToolViewModel(
                         canUndo = false,
                         canRedo = false,
                         isVideoPlaying = false,
-                        isVideoMuted = false,
+                        videoVolume = 1f,
                         trimStartMs = restoredTrimStart,
                         trimEndMs = restoredTrimEnd,
                         currentVideoPositionMs = restoredTrimStart,
@@ -962,8 +971,12 @@ class CropToolViewModel(
         _uiState.update { it.copy(isVideoPlaying = playing) }
     }
 
-    fun toggleVideoMuted() {
-        _uiState.update { it.copy(isVideoMuted = !it.isVideoMuted) }
+    fun setVideoVolume(volume: Float) {
+        _uiState.update { it.copy(videoVolume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun setOutsideOverlayOpacity(opacity: Float) {
+        _uiState.update { it.copy(outsideOverlayOpacity = opacity.coerceIn(0f, 1f)) }
     }
 
     fun updateVideoPosition(positionMs: Long) {

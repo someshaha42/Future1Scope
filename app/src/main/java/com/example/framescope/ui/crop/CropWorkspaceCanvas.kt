@@ -42,6 +42,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,7 +107,8 @@ fun CropWorkspaceCanvas(
     lockedAspectRatio: Float?,
     maxWorkspaceHeightDp: Dp,
     isVideoPlaying: Boolean,
-    isVideoMuted: Boolean = false,
+    videoVolume: Float = 1f,
+    outsideOverlayOpacity: Float = 0.35f,
     trimStartMs: Long,
     trimEndMs: Long,
     seekRequestMs: Long?,
@@ -512,7 +516,7 @@ fun CropWorkspaceCanvas(
                         CropVideoTexturePreview(
                             media = media,
                             isPlaying = isVideoPlaying,
-                            isMuted = isVideoMuted,
+                            videoVolume = videoVolume,
                             trimStartMs = trimStartMs,
                             trimEndMs = trimEndMs,
                             seekRequestMs = seekRequestMs,
@@ -532,10 +536,8 @@ fun CropWorkspaceCanvas(
                         bottom = editMediaTop + cropRect.bottom * editMediaH
                     )
 
-                    val selectionBlueColor = FrameScopeColors.SelectionBlue
-
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val scrimColor = Color.Black.copy(alpha = 0.58f)
+                        val scrimColor = Color.Black.copy(alpha = outsideOverlayOpacity.coerceIn(0f, 1f))
                         val cLeft = cropCanvasRect.left.coerceIn(0f, size.width)
                         val cTop = cropCanvasRect.top.coerceIn(0f, size.height)
                         val cRight = cropCanvasRect.right.coerceIn(cLeft, size.width)
@@ -543,136 +545,63 @@ fun CropWorkspaceCanvas(
                         val cWidth = (cRight - cLeft).coerceAtLeast(0f)
                         val cHeight = (cBottom - cTop).coerceAtLeast(0f)
 
-                        if (cTop > 0f) {
-                            drawRect(scrimColor, Offset.Zero, Size(size.width, cTop))
-                        }
-                        if (cBottom < size.height) {
-                            drawRect(scrimColor, Offset(0f, cBottom), Size(size.width, size.height - cBottom))
-                        }
-                        if (cLeft > 0f && cHeight > 0f) {
-                            drawRect(scrimColor, Offset(0f, cTop), Size(cLeft, cHeight))
-                        }
-                        if (cRight < size.width && cHeight > 0f) {
-                            drawRect(scrimColor, Offset(cRight, cTop), Size(size.width - cRight, cHeight))
+                        if (scrimColor.alpha > 0.001f) {
+                            if (cTop > 0f) {
+                                drawRect(scrimColor, Offset.Zero, Size(size.width, cTop))
+                            }
+                            if (cBottom < size.height) {
+                                drawRect(scrimColor, Offset(0f, cBottom), Size(size.width, size.height - cBottom))
+                            }
+                            if (cLeft > 0f && cHeight > 0f) {
+                                drawRect(scrimColor, Offset(0f, cTop), Size(cLeft, cHeight))
+                            }
+                            if (cRight < size.width && cHeight > 0f) {
+                                drawRect(scrimColor, Offset(cRight, cTop), Size(size.width - cRight, cHeight))
+                            }
                         }
 
                         if (cWidth > 2f && cHeight > 2f) {
                             val invZoom = 1f / zoom.coerceAtLeast(1f)
                             val overlayAlpha = if (isZoomEnabled) 0.55f else 1f
-                            val guideColor = Color.White.copy(alpha = 0.42f * overlayAlpha)
-                            val thirdW = cWidth / 3f
-                            val thirdH = cHeight / 3f
-                            for (i in 1..2) {
-                                drawLine(
-                                    color = guideColor,
-                                    start = Offset(cLeft + thirdW * i, cTop),
-                                    end = Offset(cLeft + thirdW * i, cBottom),
-                                    strokeWidth = 0.9.dp.toPx() * invZoom
-                                )
-                                drawLine(
-                                    color = guideColor,
-                                    start = Offset(cLeft, cTop + thirdH * i),
-                                    end = Offset(cRight, cTop + thirdH * i),
-                                    strokeWidth = 0.9.dp.toPx() * invZoom
-                                )
-                            }
 
-                            val borderColor = selectionBlueColor.copy(alpha = overlayAlpha)
+                            // Ultra-thin subtle perimeter hairline so the selected region stays clean and transparent
                             drawRect(
-                                color = borderColor,
+                                color = Color.White.copy(alpha = 0.58f * overlayAlpha),
                                 topLeft = Offset(cLeft, cTop),
                                 size = Size(cWidth, cHeight),
-                                style = Stroke(width = 2.dp.toPx() * invZoom)
+                                style = Stroke(width = 0.9.dp.toPx() * invZoom)
                             )
 
-                            // 4 Corner Circle Handles matching reference
-                            val cornerRadius = 7.dp.toPx() * invZoom
-                            val handleFill = Color.White.copy(alpha = overlayAlpha)
-                            val handleStroke = selectionBlueColor.copy(alpha = 0.85f * overlayAlpha)
-                            listOf(
-                                Offset(cLeft, cTop),
-                                Offset(cRight, cTop),
-                                Offset(cLeft, cBottom),
-                                Offset(cRight, cBottom)
-                            ).forEach { corner ->
-                                drawCircle(
-                                    color = handleFill,
-                                    radius = cornerRadius,
-                                    center = corner
-                                )
-                                drawCircle(
-                                    color = handleStroke,
-                                    radius = cornerRadius,
-                                    center = corner,
-                                    style = Stroke(width = 1.5.dp.toPx() * invZoom)
-                                )
+                            // Minimal thin white square brackets at the 4 corners only (no dots, no grid, no side pills)
+                            val armLen = minOf(10.dp.toPx() * invZoom, cWidth * 0.22f, cHeight * 0.22f)
+                            val cornerStroke = Stroke(
+                                width = 1.8.dp.toPx() * invZoom,
+                                cap = StrokeCap.Square,
+                                join = StrokeJoin.Miter
+                            )
+                            val cornerColor = Color.White.copy(alpha = 0.96f * overlayAlpha)
+                            val cornerPath = Path().apply {
+                                // Top-Left
+                                moveTo(cLeft, cTop + armLen)
+                                lineTo(cLeft, cTop)
+                                lineTo(cLeft + armLen, cTop)
+                                // Top-Right
+                                moveTo(cRight - armLen, cTop)
+                                lineTo(cRight, cTop)
+                                lineTo(cRight, cTop + armLen)
+                                // Bottom-Left
+                                moveTo(cLeft, cBottom - armLen)
+                                lineTo(cLeft, cBottom)
+                                lineTo(cLeft + armLen, cBottom)
+                                // Bottom-Right
+                                moveTo(cRight - armLen, cBottom)
+                                lineTo(cRight, cBottom)
+                                lineTo(cRight, cBottom - armLen)
                             }
-
-                            // 4 Side-Edge Pill Handles matching reference
-                            val pillLong = minOf(22.dp.toPx() * invZoom, cWidth * 0.3f, cHeight * 0.3f)
-                            val pillShort = 5.5.dp.toPx() * invZoom
-                            val pillCorner = CornerRadius(pillShort / 2f, pillShort / 2f)
-                            val midX = (cLeft + cRight) * 0.5f
-                            val midY = (cTop + cBottom) * 0.5f
-
-                            // Top pill
-                            drawRoundRect(
-                                color = handleFill,
-                                topLeft = Offset(midX - pillLong * 0.5f, cTop - pillShort * 0.5f),
-                                size = Size(pillLong, pillShort),
-                                cornerRadius = pillCorner
-                            )
-                            drawRoundRect(
-                                color = handleStroke,
-                                topLeft = Offset(midX - pillLong * 0.5f, cTop - pillShort * 0.5f),
-                                size = Size(pillLong, pillShort),
-                                cornerRadius = pillCorner,
-                                style = Stroke(width = 1.dp.toPx() * invZoom)
-                            )
-
-                            // Bottom pill
-                            drawRoundRect(
-                                color = handleFill,
-                                topLeft = Offset(midX - pillLong * 0.5f, cBottom - pillShort * 0.5f),
-                                size = Size(pillLong, pillShort),
-                                cornerRadius = pillCorner
-                            )
-                            drawRoundRect(
-                                color = handleStroke,
-                                topLeft = Offset(midX - pillLong * 0.5f, cBottom - pillShort * 0.5f),
-                                size = Size(pillLong, pillShort),
-                                cornerRadius = pillCorner,
-                                style = Stroke(width = 1.dp.toPx() * invZoom)
-                            )
-
-                            // Left pill
-                            drawRoundRect(
-                                color = handleFill,
-                                topLeft = Offset(cLeft - pillShort * 0.5f, midY - pillLong * 0.5f),
-                                size = Size(pillShort, pillLong),
-                                cornerRadius = pillCorner
-                            )
-                            drawRoundRect(
-                                color = handleStroke,
-                                topLeft = Offset(cLeft - pillShort * 0.5f, midY - pillLong * 0.5f),
-                                size = Size(pillShort, pillLong),
-                                cornerRadius = pillCorner,
-                                style = Stroke(width = 1.dp.toPx() * invZoom)
-                            )
-
-                            // Right pill
-                            drawRoundRect(
-                                color = handleFill,
-                                topLeft = Offset(cRight - pillShort * 0.5f, midY - pillLong * 0.5f),
-                                size = Size(pillShort, pillLong),
-                                cornerRadius = pillCorner
-                            )
-                            drawRoundRect(
-                                color = handleStroke,
-                                topLeft = Offset(cRight - pillShort * 0.5f, midY - pillLong * 0.5f),
-                                size = Size(pillShort, pillLong),
-                                cornerRadius = pillCorner,
-                                style = Stroke(width = 1.dp.toPx() * invZoom)
+                            drawPath(
+                                path = cornerPath,
+                                color = cornerColor,
+                                style = cornerStroke
                             )
                         }
                     }
@@ -707,7 +636,7 @@ fun CropWorkspaceCanvas(
 private fun CropVideoTexturePreview(
     media: ImportedMediaInfo,
     isPlaying: Boolean,
-    isMuted: Boolean,
+    videoVolume: Float,
     trimStartMs: Long,
     trimEndMs: Long,
     seekRequestMs: Long?,
@@ -726,7 +655,7 @@ private fun CropVideoTexturePreview(
     }
 
     val latestIsPlaying by rememberUpdatedState(isPlaying)
-    val latestIsMuted by rememberUpdatedState(isMuted)
+    val latestVideoVolume by rememberUpdatedState(videoVolume.coerceIn(0f, 1f))
     val latestIsLifecycleResumed by rememberUpdatedState(isLifecycleResumed)
     val latestTrimStartMs by rememberUpdatedState(trimStartMs)
     val latestTrimEndMs by rememberUpdatedState(trimEndMs)
@@ -740,7 +669,7 @@ private fun CropVideoTexturePreview(
             }
             ExoPlayer.Builder(context, renderersFactory).build().apply {
                 repeatMode = Player.REPEAT_MODE_ONE
-                volume = if (latestIsMuted) 0f else 1f
+                volume = latestVideoVolume
                 setMediaItem(MediaItem.fromUri(media.uri))
                 val initialPos = if (latestTrimEndMs > latestTrimStartMs) {
                     lastKnownPositionMs.coerceIn(latestTrimStartMs, latestTrimEndMs)
@@ -827,8 +756,8 @@ private fun CropVideoTexturePreview(
         }
     }
 
-    LaunchedEffect(exoPlayer, isMuted) {
-        exoPlayer?.volume = if (isMuted) 0f else 1f
+    LaunchedEffect(exoPlayer, videoVolume) {
+        exoPlayer?.volume = videoVolume.coerceIn(0f, 1f)
     }
 
     LaunchedEffect(exoPlayer, seekRequestMs) {

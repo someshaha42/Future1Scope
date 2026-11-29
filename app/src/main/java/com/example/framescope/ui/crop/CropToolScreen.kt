@@ -12,6 +12,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -44,17 +50,17 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
 import android.text.format.DateFormat
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +73,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -128,6 +136,13 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class ActiveFloatingCropSlider {
+    NONE,
+    OPACITY,
+    VOLUME
+}
 
 @Composable
 fun CropToolScreen(
@@ -147,6 +162,7 @@ fun CropToolScreen(
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var canvasMenuExpanded by remember { mutableStateOf(false) }
+    var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCropSlider.NONE) }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -178,6 +194,7 @@ fun CropToolScreen(
 
     LaunchedEffect(state.showImportPanel) {
         if (state.showImportPanel) {
+            activeFloatingSlider = ActiveFloatingCropSlider.NONE
             viewModel.refreshRecentProjects()
         }
     }
@@ -571,257 +588,314 @@ fun CropToolScreen(
                             )
                         }
 
-                        // Single Central Workspace Canvas (renders editing OR non-destructive Live Crop Preview)
-                        CropWorkspaceCanvas(
-                            media = media,
-                            previewBitmap = state.previewBitmap,
-                            cropRect = state.cropRect,
-                            zoom = state.zoom,
-                            panOffset = state.panOffset,
-                            isZoomEnabled = state.isZoomEnabled,
-                            isPreviewMode = state.isPreviewMode,
-                            canvasAspectRatio = state.activeCanvasAspectRatio,
-                            cropCompositionAspectRatio = state.cropCompositionAspectRatio,
-                            lockedAspectRatio = state.activeAspectRatioValue,
-                            maxWorkspaceHeightDp = maxWorkspaceHeightDp,
-                            isVideoPlaying = state.isVideoPlaying,
-                            isVideoMuted = state.isVideoMuted,
-                            trimStartMs = state.trimStartMs,
-                            trimEndMs = state.trimEndMs,
-                            seekRequestMs = state.seekRequestMs,
-                            onCropGestureStart = viewModel::beginCropGesture,
-                            onCropGestureEnd = viewModel::commitCropGesture,
-                            onCropChanged = viewModel::updateCropRect,
-                            onTransformChanged = viewModel::updateTransform,
-                            onPanChanged = viewModel::updatePan,
-                            onVideoPositionChanged = viewModel::updateVideoPosition,
-                            onSeekHandled = viewModel::clearSeekRequest,
-                            onVideoPlaybackEnded = { viewModel.setVideoPlaying(false) }
-                        )
+                        // Single Central Workspace Canvas + Floating Translucent Sliders
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CropWorkspaceCanvas(
+                                media = media,
+                                previewBitmap = state.previewBitmap,
+                                cropRect = state.cropRect,
+                                zoom = state.zoom,
+                                panOffset = state.panOffset,
+                                isZoomEnabled = state.isZoomEnabled,
+                                isPreviewMode = state.isPreviewMode,
+                                canvasAspectRatio = state.activeCanvasAspectRatio,
+                                cropCompositionAspectRatio = state.cropCompositionAspectRatio,
+                                lockedAspectRatio = state.activeAspectRatioValue,
+                                maxWorkspaceHeightDp = maxWorkspaceHeightDp,
+                                isVideoPlaying = state.isVideoPlaying,
+                                videoVolume = state.videoVolume,
+                                outsideOverlayOpacity = state.outsideOverlayOpacity,
+                                trimStartMs = state.trimStartMs,
+                                trimEndMs = state.trimEndMs,
+                                seekRequestMs = state.seekRequestMs,
+                                onCropGestureStart = viewModel::beginCropGesture,
+                                onCropGestureEnd = viewModel::commitCropGesture,
+                                onCropChanged = viewModel::updateCropRect,
+                                onTransformChanged = viewModel::updateTransform,
+                                onPanChanged = viewModel::updatePan,
+                                onVideoPositionChanged = viewModel::updateVideoPosition,
+                                onSeekHandled = viewModel::clearSeekRequest,
+                                onVideoPlaybackEnded = { viewModel.setVideoPlaying(false) }
+                            )
+
+                            val effectiveSlider = when {
+                                activeFloatingSlider == ActiveFloatingCropSlider.VOLUME && media.mediaType != CropMediaType.VIDEO ->
+                                    ActiveFloatingCropSlider.NONE
+                                else -> activeFloatingSlider
+                            }
+
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = effectiveSlider != ActiveFloatingCropSlider.NONE,
+                                enter = fadeIn() + slideInVertically { it / 2 },
+                                exit = fadeOut() + slideOutVertically { it / 2 },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                val isOpacitySlider = effectiveSlider == ActiveFloatingCropSlider.OPACITY
+                                val sliderValue = if (isOpacitySlider) state.outsideOverlayOpacity else state.videoVolume
+                                val sliderPct = (sliderValue * 100f).roundToInt().coerceIn(0, 100)
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = Color(0xBD101622),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag(if (isOpacitySlider) "crop_opacity_floating_bar" else "crop_volume_floating_bar")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isOpacitySlider) {
+                                                Icons.Rounded.Contrast
+                                            } else if (state.videoVolume <= 0.01f) {
+                                                Icons.AutoMirrored.Rounded.VolumeOff
+                                            } else {
+                                                Icons.AutoMirrored.Rounded.VolumeUp
+                                            },
+                                            contentDescription = if (isOpacitySlider) "Outside mask opacity" else "Video volume",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (isOpacitySlider) "Opacity" else "Volume",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.5.sp
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                        Slider(
+                                            value = sliderValue.coerceIn(0f, 1f),
+                                            onValueChange = { nextVal ->
+                                                if (isOpacitySlider) {
+                                                    viewModel.setOutsideOverlayOpacity(nextVal)
+                                                } else {
+                                                    viewModel.setVideoVolume(nextVal)
+                                                }
+                                            },
+                                            valueRange = 0f..1f,
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = Color.White,
+                                                activeTrackColor = FrameScopeColors.SelectionBlue,
+                                                inactiveTrackColor = Color.White.copy(alpha = 0.26f)
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag(if (isOpacitySlider) "crop_opacity_slider" else "crop_volume_slider")
+                                        )
+                                        Text(
+                                            text = "$sliderPct%",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFamily = FontFamily.Default,
+                                                fontFeatureSettings = "tnum",
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         // Action Strip directly below Workspace:
-                        // Left: Dimensions + (Import when editing OR Volume Mute/Unmute in Preview Mode)
-                        // Right: Play/Pause + Preview/Stop
+                        // Far Left: Opacity toggle -> Volume toggle (Video) | Center: Circular Play/Pause | Far Right: Preview toggle
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
-                                modifier = Modifier.weight(1f, fill = false),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.Start),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val fpsSuffix = if (media.mediaType == CropMediaType.VIDEO) " • ${media.fps} FPS" else ""
-                                Text(
-                                    text = "${state.outputWidth} × ${state.outputHeight}$fpsSuffix",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = FontFamily.Default,
-                                        fontFeatureSettings = "tnum",
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = FrameScopeColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!state.isPreviewMode) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = FrameScopeColors.InnerSurface,
-                                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(onClick = viewModel::openImportPanel)
-                                            .testTag("crop_change_media_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.FolderOpen,
-                                                contentDescription = "Import media",
-                                                tint = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "Import",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                } else if (media.mediaType == CropMediaType.VIDEO) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (state.isVideoMuted) {
-                                            FrameScopeColors.SpecRedContainer.copy(alpha = 0.7f)
+                                val isOpacityOpen = activeFloatingSlider == ActiveFloatingCropSlider.OPACITY
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isOpacityOpen) {
+                                        FrameScopeColors.SelectionBlue
+                                    } else {
+                                        FrameScopeColors.InnerSurface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isOpacityOpen) {
+                                            FrameScopeColors.SelectionBlue
                                         } else {
-                                            FrameScopeColors.SelectionBlueTint
+                                            FrameScopeColors.BorderSubtle
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            activeFloatingSlider = if (isOpacityOpen) {
+                                                ActiveFloatingCropSlider.NONE
+                                            } else {
+                                                ActiveFloatingCropSlider.OPACITY
+                                            }
+                                        }
+                                        .testTag("crop_opacity_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Contrast,
+                                            contentDescription = "Outside crop opacity",
+                                            tint = if (isOpacityOpen) Color.White else FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "Opacity",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = if (isOpacityOpen) Color.White else FrameScopeColors.TextPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                if (media.mediaType == CropMediaType.VIDEO) {
+                                    val isVolumeOpen = activeFloatingSlider == ActiveFloatingCropSlider.VOLUME
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isVolumeOpen) {
+                                            FrameScopeColors.SelectionBlue
+                                        } else {
+                                            FrameScopeColors.InnerSurface
                                         },
                                         border = BorderStroke(
                                             1.dp,
-                                            if (state.isVideoMuted) {
-                                                FrameScopeColors.SpecRedBorder
-                                            } else {
+                                            if (isVolumeOpen) {
                                                 FrameScopeColors.SelectionBlue
+                                            } else {
+                                                FrameScopeColors.BorderSubtle
                                             }
                                         ),
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable(onClick = viewModel::toggleVideoMuted)
-                                            .testTag("crop_preview_mute_button")
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                activeFloatingSlider = if (isVolumeOpen) {
+                                                    ActiveFloatingCropSlider.NONE
+                                                } else {
+                                                    ActiveFloatingCropSlider.VOLUME
+                                                }
+                                            }
+                                            .testTag("crop_volume_button")
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = if (state.isVideoMuted) {
+                                                imageVector = if (state.videoVolume <= 0.01f) {
                                                     Icons.AutoMirrored.Rounded.VolumeOff
                                                 } else {
                                                     Icons.AutoMirrored.Rounded.VolumeUp
                                                 },
-                                                contentDescription = if (state.isVideoMuted) "Unmute volume" else "Mute volume",
-                                                tint = if (state.isVideoMuted) {
-                                                    FrameScopeColors.SpecRedText
-                                                } else {
-                                                    FrameScopeColors.SelectionBlue
-                                                },
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = if (state.isVideoMuted) "Muted" else "Sound",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                ),
-                                                color = if (state.isVideoMuted) {
-                                                    FrameScopeColors.SpecRedText
-                                                } else {
-                                                    FrameScopeColors.TextPrimary
-                                                },
-                                                maxLines = 1
+                                                contentDescription = "Adjust video volume",
+                                                tint = if (isVolumeOpen) Color.White else FrameScopeColors.SelectionBlue,
+                                                modifier = Modifier.size(18.dp)
                                             )
                                         }
                                     }
                                 }
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (media.mediaType == CropMediaType.VIDEO) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = FrameScopeColors.SelectionBlueTint,
-                                        border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(onClick = viewModel::toggleVideoPlayPause)
-                                            .testTag("crop_preview_play_pause_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (state.isVideoPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                                contentDescription = if (state.isVideoPlaying) "Pause" else "Play",
-                                                tint = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = if (state.isVideoPlaying) "Pause" else "Play",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
+                            if (media.mediaType == CropMediaType.VIDEO) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = FrameScopeColors.SelectionBlueTint,
+                                    border = BorderStroke(1.5.dp, FrameScopeColors.SelectionBlue),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = viewModel::toggleVideoPlayPause)
+                                        .testTag("crop_preview_play_pause_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (state.isVideoPlaying) {
+                                                Icons.Rounded.Pause
+                                            } else {
+                                                Icons.Rounded.PlayArrow
+                                            },
+                                            contentDescription = if (state.isVideoPlaying) "Pause" else "Play",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(24.dp)
+                                        )
                                     }
                                 }
+                            }
 
-                                if (!state.isPreviewMode) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = FrameScopeColors.SelectionBlueTint,
-                                        border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(onClick = viewModel::enterPreviewMode)
-                                            .testTag("crop_preview_button")
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterEnd
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (state.isPreviewMode) {
+                                        FrameScopeColors.SelectionBlue
+                                    } else {
+                                        FrameScopeColors.SelectionBlueTint
+                                    },
+                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = viewModel::togglePreviewMode)
+                                        .testTag("crop_preview_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = "Preview cropped media",
-                                                tint = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "Preview",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = FrameScopeColors.SpecRedContainer,
-                                        border = BorderStroke(1.25.dp, FrameScopeColors.RecordRed),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable(onClick = viewModel::exitPreviewMode)
-                                            .testTag("crop_stop_preview_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Stop,
-                                                contentDescription = "Stop preview",
-                                                tint = FrameScopeColors.SpecRedText,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "Stop",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Visibility,
+                                            contentDescription = if (state.isPreviewMode) {
+                                                "Exit crop zoom preview"
+                                            } else {
+                                                "Preview cropped area"
+                                            },
+                                            tint = if (state.isPreviewMode) {
+                                                Color.White
+                                            } else {
+                                                FrameScopeColors.SelectionBlue
+                                            },
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "Preview",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = if (state.isPreviewMode) {
+                                                Color.White
+                                            } else {
+                                                FrameScopeColors.TextPrimary
+                                            },
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
