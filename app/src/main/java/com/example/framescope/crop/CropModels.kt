@@ -41,7 +41,10 @@ data class CropEditSnapshot(
     val cropRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
     val aspectRatio: CropAspectRatio = CropAspectRatio.FREE,
     val customAspectWidth: String = "4",
-    val customAspectHeight: String = "3"
+    val customAspectHeight: String = "3",
+    val zoom: Float = 1f,
+    val panX: Float = 0f,
+    val panY: Float = 0f
 )
 
 enum class VideoBitrateMode {
@@ -97,6 +100,45 @@ data class NormalizedCropRect(
 ) {
     val widthFraction: Float get() = (right - left).coerceIn(0.0001f, 1f)
     val heightFraction: Float get() = (bottom - top).coerceIn(0.0001f, 1f)
+}
+
+fun clampObjectPan(
+    panX: Float,
+    panY: Float,
+    cropRect: NormalizedCropRect,
+    zoom: Float
+): Pair<Float, Float> {
+    val z = zoom.coerceAtLeast(1f)
+    val minPanX = (cropRect.right - 0.5f) - 0.5f * z
+    val maxPanX = (cropRect.left - 0.5f) + 0.5f * z
+    val minPanY = (cropRect.bottom - 0.5f) - 0.5f * z
+    val maxPanY = (cropRect.top - 0.5f) + 0.5f * z
+    val safeX = if (minPanX <= maxPanX) panX.coerceIn(minPanX, maxPanX) else (minPanX + maxPanX) * 0.5f
+    val safeY = if (minPanY <= maxPanY) panY.coerceIn(minPanY, maxPanY) else (minPanY + maxPanY) * 0.5f
+    return safeX to safeY
+}
+
+fun computeEffectiveSourceCropRect(
+    cropRect: NormalizedCropRect,
+    zoom: Float,
+    panX: Float,
+    panY: Float
+): NormalizedCropRect {
+    val z = zoom.coerceAtLeast(1f)
+    if (z <= 1.001f && kotlin.math.abs(panX) <= 0.0001f && kotlin.math.abs(panY) <= 0.0001f) {
+        return cropRect
+    }
+    val (clampedX, clampedY) = clampObjectPan(panX, panY, cropRect, z)
+    val rawLeft = (0.5f + ((cropRect.left - 0.5f) - clampedX) / z).coerceIn(0f, 0.9999f)
+    val rawTop = (0.5f + ((cropRect.top - 0.5f) - clampedY) / z).coerceIn(0f, 0.9999f)
+    val rawRight = (0.5f + ((cropRect.right - 0.5f) - clampedX) / z).coerceIn(rawLeft + 0.0001f, 1f)
+    val rawBottom = (0.5f + ((cropRect.bottom - 0.5f) - clampedY) / z).coerceIn(rawTop + 0.0001f, 1f)
+    return NormalizedCropRect(
+        left = rawLeft,
+        top = rawTop,
+        right = rawRight,
+        bottom = rawBottom
+    )
 }
 
 @Serializable
@@ -242,7 +284,10 @@ data class CropExportJob(
     val bitrateModeName: String = VideoBitrateMode.ORIGINAL_PRESERVATION.name,
     val customBitrateMbps: Float = 12f,
     val selectedFormatLabel: String? = null,
-    val hasSavedEditSnapshot: Boolean = false
+    val hasSavedEditSnapshot: Boolean = false,
+    val objectZoom: Float = 1f,
+    val objectPanX: Float = 0f,
+    val objectPanY: Float = 0f
 )
 
 @Serializable
@@ -274,7 +319,10 @@ data class CropExportHistoryItem(
     val bitrateModeName: String = VideoBitrateMode.ORIGINAL_PRESERVATION.name,
     val customBitrateMbps: Float = 12f,
     val selectedFormatLabel: String? = null,
-    val hasSavedEditSnapshot: Boolean = false
+    val hasSavedEditSnapshot: Boolean = false,
+    val objectZoom: Float = 1f,
+    val objectPanX: Float = 0f,
+    val objectPanY: Float = 0f
 ) {
     val mediaType: CropMediaType
         get() = runCatching { CropMediaType.valueOf(mediaTypeName) }.getOrDefault(CropMediaType.VIDEO)
@@ -314,7 +362,10 @@ data class CropProjectRecord(
     val updatedAtMs: Long = 0L,
     val exportedAtMs: Long? = null,
     val lastExportedConfigSignature: String? = null,
-    val exportHistory: List<CropExportHistoryItem> = emptyList()
+    val exportHistory: List<CropExportHistoryItem> = emptyList(),
+    val objectZoom: Float = 1f,
+    val objectPanX: Float = 0f,
+    val objectPanY: Float = 0f
 ) {
     val mediaType: CropMediaType
         get() = runCatching { CropMediaType.valueOf(mediaTypeName) }.getOrDefault(CropMediaType.VIDEO)

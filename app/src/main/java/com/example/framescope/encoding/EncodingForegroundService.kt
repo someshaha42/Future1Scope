@@ -520,13 +520,23 @@ class EncodingForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val togglePauseIntent = Intent(this, EncodingForegroundService::class.java).apply {
-            action = ACTION_TOGGLE_PAUSE
+        val pauseIntent = Intent(this, EncodingForegroundService::class.java).apply {
+            action = ACTION_PAUSE
         }
-        val togglePausePending = PendingIntent.getService(
+        val pausePending = PendingIntent.getService(
             this,
             2,
-            togglePauseIntent,
+            pauseIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val resumeIntent = Intent(this, EncodingForegroundService::class.java).apply {
+            action = ACTION_RESUME
+        }
+        val resumePending = PendingIntent.getService(
+            this,
+            3,
+            resumeIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -540,47 +550,27 @@ class EncodingForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusText = if (paused) {
-            getString(R.string.recording_paused)
-        } else {
-            pipelineLabel
-        }
-        val pauseResumeText = if (paused) {
-            getString(R.string.notification_action_resume)
-        } else {
-            getString(R.string.notification_action_pause)
-        }
-        val pauseBgRes = if (paused) R.drawable.bg_notif_pill_resume else R.drawable.bg_notif_pill_pause
         val dotRes = if (paused) R.drawable.bg_notif_dot_paused else R.drawable.bg_notif_dot_recording
-
-        val expandedViews = RemoteViews(packageName, R.layout.notification_recording).apply {
-            setImageViewResource(R.id.notif_status_dot, dotRes)
-            setTextViewText(R.id.notif_status_label, statusText)
-            setTextViewText(R.id.notif_timer_text, elapsedFormatted)
-            setTextViewText(R.id.notif_btn_pause_resume, pauseResumeText)
-            setInt(R.id.notif_btn_pause_resume, "setBackgroundResource", pauseBgRes)
-            setOnClickPendingIntent(R.id.notif_btn_pause_resume, togglePausePending)
-            setOnClickPendingIntent(R.id.notif_btn_stop, stopPending)
-        }
+        val activeTextColor = 0xFFFFFFFF.toInt()
+        val mutedTextColor = 0x80FFFFFF.toInt()
 
         val compactViews = RemoteViews(packageName, R.layout.notification_recording_compact).apply {
             setImageViewResource(R.id.notif_compact_dot, dotRes)
             setTextViewText(R.id.notif_compact_timer, elapsedFormatted)
-            setTextViewText(R.id.notif_compact_pause_resume, pauseResumeText)
-            setInt(R.id.notif_compact_pause_resume, "setBackgroundResource", pauseBgRes)
-            setOnClickPendingIntent(R.id.notif_compact_pause_resume, togglePausePending)
+            setTextColor(R.id.notif_compact_pause, if (paused) mutedTextColor else activeTextColor)
+            setTextColor(R.id.notif_compact_resume, if (paused) activeTextColor else mutedTextColor)
+            setOnClickPendingIntent(R.id.notif_compact_pause, pausePending)
+            setOnClickPendingIntent(R.id.notif_compact_resume, resumePending)
             setOnClickPendingIntent(R.id.notif_compact_stop, stopPending)
         }
 
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.notification_title))
-            .setContentText("$statusText • $elapsedFormatted")
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setContentIntent(openPending)
             .setOnlyAlertOnce(true)
             .setStyle(Notification.DecoratedCustomViewStyle())
             .setCustomContentView(compactViews)
-            .setCustomBigContentView(expandedViews)
             .setOngoing(true)
             .build()
     }

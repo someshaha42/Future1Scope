@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
@@ -79,6 +80,8 @@ import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.crop.NormalizedCropRect
 import com.example.framescope.crop.PipOverlayTrack
 import com.example.framescope.crop.TimelineSegment
+import com.example.framescope.crop.clampObjectPan
+import com.example.framescope.crop.computeEffectiveSourceCropRect
 import com.example.framescope.ui.theme.FrameScopeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -225,15 +228,17 @@ fun CropWorkspaceCanvas(
         val previewBaseLeft = (canvasWidthPx - previewBaseW) * 0.5f
         val previewBaseTop = (canvasHeightPx - previewBaseH) * 0.5f
 
-        val cropBaseW = (cropRect.widthFraction * previewBaseW).coerceAtLeast(1f)
-        val cropBaseH = (cropRect.heightFraction * previewBaseH).coerceAtLeast(1f)
+        val effectiveCrop = computeEffectiveSourceCropRect(cropRect, zoom, panOffset.x, panOffset.y)
+        val previewTargetCrop = if (isPreviewMode) effectiveCrop else cropRect
+        val cropBaseW = (previewTargetCrop.widthFraction * previewBaseW).coerceAtLeast(1f)
+        val cropBaseH = (previewTargetCrop.heightFraction * previewBaseH).coerceAtLeast(1f)
         val previewZoomScale = if (isPreviewMode) {
             minOf(canvasWidthPx / cropBaseW, canvasHeightPx / cropBaseH).coerceAtLeast(1f)
         } else {
             1f
         }
-        val cropCenterNormX = (cropRect.left + cropRect.right) * 0.5f
-        val cropCenterNormY = (cropRect.top + cropRect.bottom) * 0.5f
+        val cropCenterNormX = (previewTargetCrop.left + previewTargetCrop.right) * 0.5f
+        val cropCenterNormY = (previewTargetCrop.top + previewTargetCrop.bottom) * 0.5f
         val previewTx = if (isPreviewMode) {
             -((cropCenterNormX - 0.5f) * previewBaseW) * previewZoomScale
         } else {
@@ -276,22 +281,13 @@ fun CropWorkspaceCanvas(
             else currentTimelinePositionMs in pip.timelineStartMs..(pip.timelineStartMs + dur)
         }
 
-        // Generous pan range when zoomed so corners & edges can always be centered in every direction.
-        val maxPanX = if (zoom > 1.001f) canvasWidthPx * zoom * 0.5f else canvasWidthPx * 0.25f
-        val maxPanY = if (zoom > 1.001f) canvasHeightPx * zoom * 0.5f else canvasHeightPx * 0.25f
-
-        val clampedPan = if (isPreviewMode) {
-            Offset.Zero
-        } else {
-            Offset(
-                x = panOffset.x.coerceIn(-maxPanX, maxPanX),
-                y = panOffset.y.coerceIn(-maxPanY, maxPanY)
-            )
-        }
+        val (clampedPanX, clampedPanY) = clampObjectPan(panOffset.x, panOffset.y, cropRect, zoom)
+        val clampedPan = if (isPreviewMode) Offset.Zero else Offset(clampedPanX, clampedPanY)
+        val clampedObjectPan = Offset(clampedPanX, clampedPanY)
 
         val latestCrop by rememberUpdatedState(cropRect)
         val latestZoom by rememberUpdatedState(zoom)
-        val latestPan by rememberUpdatedState(clampedPan)
+        val latestPan by rememberUpdatedState(clampedObjectPan)
         val latestZoomEnabled by rememberUpdatedState(isZoomEnabled)
         val latestPreviewMode by rememberUpdatedState(isPreviewMode)
         val latestAspect by rememberUpdatedState(lockedAspectRatio)
@@ -335,54 +331,61 @@ fun CropWorkspaceCanvas(
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         firstDown.consume()
 
-                        // Normal Zoom Mode: crop handles & PIP selection locked; 1-finger pans, 2-finger zooms.
+                        // Object-Only Zoom Mode: crop frame & canvas stay stationary; 2-finger pinch zooms object, 1-finger pans object underneath.
                         if (latestZoomEnabled && !latestPreviewMode) {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val pressedChanges = event.changes.filter { it.pressed }
-                                if (pressedChanges.isEmpty()) break
+                            onCropGestureStart()
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressedChanges = event.changes.filter { it.pressed }
+                                    if (pressedChanges.isEmpty()) break
 
-                                if (pressedChanges.size >= 2) {
-                                    val zoomDelta = event.calculateZoom()
-                                    val panDelta = event.calculatePan()
-                                    val safeDelta = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
-                                    val nextZoom = (latestZoom * safeDelta).coerceIn(1f, 10_000f)
-                                    val nextMaxX = if (nextZoom > 1.001f) latestCanvasW * nextZoom * 0.5f else latestCanvasW * 0.25f
-                                    val nextMaxY = if (nextZoom > 1.001f) latestCanvasH * nextZoom * 0.5f else latestCanvasH * 0.25f
-                                    val nextPan = Offset(
-                                        x = (latestPan.x + panDelta.x).coerceIn(-nextMaxX, nextMaxX),
-                                        y = (latestPan.y + panDelta.y).coerceIn(-nextMaxY, nextMaxY)
-                                    )
-                                    onTransformChanged(nextZoom, nextPan)
-                                    pressedChanges.forEach { it.consume() }
-                                } else {
-                                    val primary = pressedChanges.first()
-                                    val screenDelta = primary.positionChange()
-                                    if (screenDelta != Offset.Zero) {
-                                        primary.consume()
+                                    val mW = latestMediaW.coerceAtLeast(1f)
+                                    val mH = latestMediaH.coerceAtLeast(1f)
+                                    val mediaCenterX = latestMediaLeft + mW * 0.5f
+                                    val mediaCenterY = latestMediaTop + mH * 0.5f
+
+                                    if (pressedChanges.size >= 2) {
+                                        val zoomDelta = event.calculateZoom()
+                                        val panDelta = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = true)
                                         val curZoom = latestZoom.coerceAtLeast(1f)
-                                        val maxX = if (curZoom > 1.001f) latestCanvasW * curZoom * 0.5f else latestCanvasW * 0.25f
-                                        val maxY = if (curZoom > 1.001f) latestCanvasH * curZoom * 0.5f else latestCanvasH * 0.25f
-                                        val nextPan = Offset(
-                                            x = (latestPan.x + screenDelta.x).coerceIn(-maxX, maxX),
-                                            y = (latestPan.y + screenDelta.y).coerceIn(-maxY, maxY)
-                                        )
-                                        onPanChanged(nextPan)
+                                        val curPan = latestPan
+                                        val safeDelta = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
+                                        val nextZoom = (curZoom * safeDelta).coerceIn(1f, 20f)
+                                        val ratioScale = nextZoom / curZoom
+
+                                        val hasCentroid = centroid.x.isFinite() && centroid.y.isFinite()
+                                        val dxCenter = if (hasCentroid) centroid.x - mediaCenterX else 0f
+                                        val dyCenter = if (hasCentroid) centroid.y - mediaCenterY else 0f
+
+                                        val rawPanX = (dxCenter * (1f - ratioScale) + curPan.x * mW * ratioScale + panDelta.x) / mW
+                                        val rawPanY = (dyCenter * (1f - ratioScale) + curPan.y * mH * ratioScale + panDelta.y) / mH
+                                        val (cx, cy) = clampObjectPan(rawPanX, rawPanY, latestCrop, nextZoom)
+                                        onTransformChanged(nextZoom, Offset(cx, cy))
+                                        pressedChanges.forEach { it.consume() }
+                                    } else {
+                                        val primary = pressedChanges.first()
+                                        val screenDelta = primary.positionChange()
+                                        if (screenDelta != Offset.Zero) {
+                                            primary.consume()
+                                            val curZoom = latestZoom.coerceAtLeast(1f)
+                                            val curPan = latestPan
+                                            val rawPanX = curPan.x + screenDelta.x / mW
+                                            val rawPanY = curPan.y + screenDelta.y / mH
+                                            val (cx, cy) = clampObjectPan(rawPanX, rawPanY, latestCrop, curZoom)
+                                            onPanChanged(Offset(cx, cy))
+                                        }
                                     }
                                 }
+                            } finally {
+                                onCropGestureEnd()
                             }
                             return@awaitEachGesture
                         }
 
-                        // Map touch into viewport coordinates
-                        val z = if (latestPreviewMode) 1f else latestZoom.coerceAtLeast(1f)
-                        val pan = if (latestPreviewMode) Offset.Zero else latestPan
-                        val cx = latestCanvasW / 2f
-                        val cy = latestCanvasH / 2f
-                        val localDown = Offset(
-                            x = cx + (firstDown.position.x - cx - pan.x) / z,
-                            y = cy + (firstDown.position.y - cy - pan.y) / z
-                        )
+                        // Stationary 1x canvas coordinates (crop box & handles stay fixed at 1x)
+                        val localDown = firstDown.position
 
                         // 1) Check if touch hits a visible PIP overlay (prioritize currently selected PIP)
                         val container = latestPipContainer
@@ -394,8 +397,8 @@ fun CropWorkspaceCanvas(
                             val target = hitTestCropTarget(
                                 pos = localDown,
                                 rect = pipRect,
-                                cornerRadius = (cornerHitRadiusPx * 0.8f) / z,
-                                edgeRadius = (edgeHitRadiusPx * 0.75f) / z
+                                cornerRadius = cornerHitRadiusPx * 0.8f,
+                                edgeRadius = edgeHitRadiusPx * 0.75f
                             )
                             if (target != CropDragTarget.NONE && target != CropDragTarget.OUTSIDE_CROP) {
                                 hitPip = pip
@@ -427,8 +430,8 @@ fun CropWorkspaceCanvas(
                                         val panDelta = event.calculatePan()
                                         val safeZoom = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
                                         val nextWFrac = (currentPip.boxWidthFraction * safeZoom).coerceIn(0.08f, 1.25f)
-                                        val nextCx = (currentPip.boxCenterX + (panDelta.x / z) / containerW).coerceIn(0.02f, 0.98f)
-                                        val nextCy = (currentPip.boxCenterY + (panDelta.y / z) / containerH).coerceIn(0.02f, 0.98f)
+                                        val nextCx = (currentPip.boxCenterX + panDelta.x / containerW).coerceIn(0.02f, 0.98f)
+                                        val nextCy = (currentPip.boxCenterY + panDelta.y / containerH).coerceIn(0.02f, 0.98f)
                                         latestOnPipBoxChanged(nextCx, nextCy, nextWFrac)
                                         pressedChanges.forEach { it.consume() }
                                     } else {
@@ -436,12 +439,10 @@ fun CropWorkspaceCanvas(
                                         val screenDelta = primary.positionChange()
                                         if (screenDelta != Offset.Zero) {
                                             primary.consume()
-                                            val dxView = screenDelta.x / z
-                                            val dyView = screenDelta.y / z
                                             if (latestPreviewMode || hitPipTarget == CropDragTarget.CENTER_CONTENT) {
                                                 // Move PIP overlay smoothly over canvas
-                                                val nextCx = (currentPip.boxCenterX + dxView / containerW).coerceIn(0.02f, 0.98f)
-                                                val nextCy = (currentPip.boxCenterY + dyView / containerH).coerceIn(0.02f, 0.98f)
+                                                val nextCx = (currentPip.boxCenterX + screenDelta.x / containerW).coerceIn(0.02f, 0.98f)
+                                                val nextCy = (currentPip.boxCenterY + screenDelta.y / containerH).coerceIn(0.02f, 0.98f)
                                                 latestOnPipBoxChanged(nextCx, nextCy, currentPip.boxWidthFraction)
                                             } else {
                                                 // Adjust PIP crop rectangle via corner/edge handles
@@ -454,8 +455,8 @@ fun CropWorkspaceCanvas(
                                                 val updatedCrop = computeResizedCropRect(
                                                     current = currentPip.cropRect,
                                                     target = hitPipTarget,
-                                                    dx = dxView / fullW,
-                                                    dy = dyView / fullH,
+                                                    dx = screenDelta.x / fullW,
+                                                    dy = screenDelta.y / fullH,
                                                     minWFrac = 0.08f,
                                                     minHFrac = 0.08f,
                                                     lockedRatio = pipLockedRatio,
@@ -488,55 +489,70 @@ fun CropWorkspaceCanvas(
                                     val displayW = (latestPreviewBaseW * latestPreviewZoom).coerceAtLeast(1f)
                                     val displayH = (latestPreviewBaseH * latestPreviewZoom).coerceAtLeast(1f)
                                     val cur = latestCrop
+                                    val curZoom = latestZoom.coerceAtLeast(1f)
 
                                     if (pressedChanges.size >= 2) {
                                         val zoomDelta = event.calculateZoom()
                                         val panDelta = event.calculatePan()
-
-                                        val curW = cur.widthFraction
-                                        val curH = cur.heightFraction
-                                        val ratioNorm = (curW / curH).coerceIn(0.05f, 20f)
-                                        val maxW = minOf(1f, ratioNorm)
-                                        val minW = maxOf(0.0001f, 0.0001f * ratioNorm).coerceAtMost(maxW)
-
                                         val safeZoom = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
-                                        val targetW = (curW / safeZoom).coerceIn(minW, maxW)
-                                        val targetH = (targetW / ratioNorm).coerceIn(0.0001f, 1f)
+                                        if (curZoom > 1.001f) {
+                                            val nextZoom = (curZoom * safeZoom).coerceIn(1f, 20f)
+                                            val nextPanX = latestPan.x + (panDelta.x / displayW) * curZoom
+                                            val nextPanY = latestPan.y + (panDelta.y / displayH) * curZoom
+                                            val (cx, cy) = clampObjectPan(nextPanX, nextPanY, cur, nextZoom)
+                                            onTransformChanged(nextZoom, Offset(cx, cy))
+                                        } else {
+                                            val curW = cur.widthFraction
+                                            val curH = cur.heightFraction
+                                            val ratioNorm = (curW / curH).coerceIn(0.05f, 20f)
+                                            val maxW = minOf(1f, ratioNorm)
+                                            val minW = maxOf(0.0001f, 0.0001f * ratioNorm).coerceAtMost(maxW)
 
-                                        val centerX = (cur.left + cur.right) * 0.5f - (panDelta.x / displayW)
-                                        val centerY = (cur.top + cur.bottom) * 0.5f - (panDelta.y / displayH)
+                                            val targetW = (curW / safeZoom).coerceIn(minW, maxW)
+                                            val targetH = (targetW / ratioNorm).coerceIn(0.0001f, 1f)
 
-                                        val newLeft = (centerX - targetW * 0.5f).coerceIn(0f, (1f - targetW).coerceAtLeast(0f))
-                                        val newTop = (centerY - targetH * 0.5f).coerceIn(0f, (1f - targetH).coerceAtLeast(0f))
+                                            val centerX = (cur.left + cur.right) * 0.5f - (panDelta.x / displayW)
+                                            val centerY = (cur.top + cur.bottom) * 0.5f - (panDelta.y / displayH)
 
-                                        onCropChanged(
-                                            NormalizedCropRect(
-                                                left = newLeft,
-                                                top = newTop,
-                                                right = newLeft + targetW,
-                                                bottom = newTop + targetH
+                                            val newLeft = (centerX - targetW * 0.5f).coerceIn(0f, (1f - targetW).coerceAtLeast(0f))
+                                            val newTop = (centerY - targetH * 0.5f).coerceIn(0f, (1f - targetH).coerceAtLeast(0f))
+
+                                            onCropChanged(
+                                                NormalizedCropRect(
+                                                    left = newLeft,
+                                                    top = newTop,
+                                                    right = newLeft + targetW,
+                                                    bottom = newTop + targetH
+                                                )
                                             )
-                                        )
+                                        }
                                         pressedChanges.forEach { it.consume() }
                                     } else {
                                         val primary = pressedChanges.first()
                                         val screenDelta = primary.positionChange()
                                         if (screenDelta != Offset.Zero) {
                                             primary.consume()
-                                            val dLeft = -screenDelta.x / displayW
-                                            val dTop = -screenDelta.y / displayH
-                                            val wFrac = cur.widthFraction
-                                            val hFrac = cur.heightFraction
-                                            val newLeft = (cur.left + dLeft).coerceIn(0f, (1f - wFrac).coerceAtLeast(0f))
-                                            val newTop = (cur.top + dTop).coerceIn(0f, (1f - hFrac).coerceAtLeast(0f))
-                                            onCropChanged(
-                                                NormalizedCropRect(
-                                                    left = newLeft,
-                                                    top = newTop,
-                                                    right = newLeft + wFrac,
-                                                    bottom = newTop + hFrac
+                                            if (curZoom > 1.001f) {
+                                                val nextPanX = latestPan.x + (screenDelta.x / displayW) * curZoom
+                                                val nextPanY = latestPan.y + (screenDelta.y / displayH) * curZoom
+                                                val (cx, cy) = clampObjectPan(nextPanX, nextPanY, cur, curZoom)
+                                                onPanChanged(Offset(cx, cy))
+                                            } else {
+                                                val dLeft = -screenDelta.x / displayW
+                                                val dTop = -screenDelta.y / displayH
+                                                val wFrac = cur.widthFraction
+                                                val hFrac = cur.heightFraction
+                                                val newLeft = (cur.left + dLeft).coerceIn(0f, (1f - wFrac).coerceAtLeast(0f))
+                                                val newTop = (cur.top + dTop).coerceIn(0f, (1f - hFrac).coerceAtLeast(0f))
+                                                onCropChanged(
+                                                    NormalizedCropRect(
+                                                        left = newLeft,
+                                                        top = newTop,
+                                                        right = newLeft + wFrac,
+                                                        bottom = newTop + hFrac
+                                                    )
                                                 )
-                                            )
+                                            }
                                         }
                                     }
                                 }
@@ -546,7 +562,7 @@ fun CropWorkspaceCanvas(
                             return@awaitEachGesture
                         }
 
-                        // Normal Crop Editing Mode for Main Track
+                        // Normal Crop Editing Mode for Main Track (stationary 1x canvas coordinates)
                         val hitRect = Rect(
                             left = latestMediaLeft + latestCrop.left * latestMediaW,
                             top = latestMediaTop + latestCrop.top * latestMediaH,
@@ -556,8 +572,8 @@ fun CropWorkspaceCanvas(
                         val dragTarget = hitTestCropTarget(
                             pos = localDown,
                             rect = hitRect,
-                            cornerRadius = cornerHitRadiusPx / z,
-                            edgeRadius = edgeHitRadiusPx / z
+                            cornerRadius = cornerHitRadiusPx,
+                            edgeRadius = edgeHitRadiusPx
                         )
 
                         val isEditableTarget = dragTarget != CropDragTarget.NONE &&
@@ -581,16 +597,14 @@ fun CropWorkspaceCanvas(
                                 val screenDelta = primary.positionChange()
                                 if (screenDelta != Offset.Zero) {
                                     primary.consume()
-                                    val curZoom = latestZoom.coerceAtLeast(1f)
                                     val cur = latestCrop
                                     val mW = latestMediaW.coerceAtLeast(1f)
                                     val mH = latestMediaH.coerceAtLeast(1f)
-                                    val delta = Offset(screenDelta.x / curZoom, screenDelta.y / curZoom)
 
                                     when (dragTarget) {
                                         CropDragTarget.CENTER_CONTENT -> {
-                                            val dLeft = delta.x / mW
-                                            val dTop = delta.y / mH
+                                            val dLeft = screenDelta.x / mW
+                                            val dTop = screenDelta.y / mH
                                             val wFrac = cur.widthFraction
                                             val hFrac = cur.heightFraction
                                             val newLeft = (cur.left + dLeft).coerceIn(0f, 1f - wFrac)
@@ -611,8 +625,8 @@ fun CropWorkspaceCanvas(
                                         else -> {
                                             val minWFrac = (minCropPx / mW).coerceIn(0.04f, 0.8f)
                                             val minHFrac = (minCropPx / mH).coerceIn(0.04f, 0.8f)
-                                            val dx = delta.x / mW
-                                            val dy = delta.y / mH
+                                            val dx = screenDelta.x / mW
+                                            val dy = screenDelta.y / mH
 
                                             val updated = computeResizedCropRect(
                                                 current = cur,
@@ -637,30 +651,22 @@ fun CropWorkspaceCanvas(
                     }
                 }
         ) {
-            // Single Canvas Viewport: fixed in Preview Mode; zoomed & panned in Normal Editing Mode.
-            val viewportScale = if (isPreviewMode) 1f else zoom
-            val viewportPan = if (isPreviewMode) Offset.Zero else clampedPan
+            // Single Central Viewport: crop box & handles remain stationary at 1x while ONLY the media object transforms beneath them.
+            val mediaLayerScale = if (isPreviewMode) previewZoomScale else zoom.coerceAtLeast(1f)
+            val mediaLayerTx = if (isPreviewMode) previewTx else clampedObjectPan.x * editMediaW
+            val mediaLayerTy = if (isPreviewMode) previewTy else clampedObjectPan.y * editMediaH
 
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = viewportScale
-                        scaleY = viewportScale
-                        translationX = viewportPan.x
-                        translationY = viewportPan.y
-                    }
-            ) {
-                // Base Main Media Layer
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Base Main Media Layer (object-only zoom & pan)
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(activeMediaLeft.roundToInt(), activeMediaTop.roundToInt()) }
                         .size(mediaWidthDp, mediaHeightDp)
                         .graphicsLayer {
-                            scaleX = previewZoomScale
-                            scaleY = previewZoomScale
-                            translationX = previewTx
-                            translationY = previewTy
+                            scaleX = mediaLayerScale
+                            scaleY = mediaLayerScale
+                            translationX = mediaLayerTx
+                            translationY = mediaLayerTy
                         }
                 ) {
                     if (media.mediaType == CropMediaType.IMAGE && previewBitmap != null) {
@@ -717,25 +723,24 @@ fun CropWorkspaceCanvas(
                         }
 
                         if (cWidth > 2f && cHeight > 2f) {
-                            val invZoom = 1f / zoom.coerceAtLeast(1f)
                             val isMainSelected = selectedTrackId == MAIN_TRACK_ID
                             val overlayAlpha = when {
-                                isZoomEnabled -> 0.55f
+                                isZoomEnabled -> 0.85f
                                 !isMainSelected -> 0.4f
                                 else -> 1f
                             }
 
                             drawRect(
-                                color = Color.White.copy(alpha = 0.58f * overlayAlpha),
+                                color = Color.White.copy(alpha = 0.65f * overlayAlpha),
                                 topLeft = Offset(cLeft, cTop),
                                 size = Size(cWidth, cHeight),
-                                style = Stroke(width = 0.9.dp.toPx() * invZoom)
+                                style = Stroke(width = 1.dp.toPx())
                             )
 
                             if (isMainSelected) {
-                                val armLen = minOf(10.dp.toPx() * invZoom, cWidth * 0.22f, cHeight * 0.22f)
+                                val armLen = minOf(12.dp.toPx(), cWidth * 0.22f, cHeight * 0.22f)
                                 val cornerStroke = Stroke(
-                                    width = 1.8.dp.toPx() * invZoom,
+                                    width = 2.dp.toPx(),
                                     cap = StrokeCap.Square,
                                     join = StrokeJoin.Miter
                                 )
@@ -836,13 +841,12 @@ fun CropWorkspaceCanvas(
                                     if (!isPreviewMode && isPipSelected) {
                                         val pipBorderBlue = FrameScopeColors.SelectionBlue
                                         Canvas(modifier = Modifier.fillMaxSize()) {
-                                            val invZoom = 1f / zoom.coerceAtLeast(1f)
                                             drawRect(
                                                 color = pipBorderBlue,
-                                                style = Stroke(width = 1.6.dp.toPx() * invZoom)
+                                                style = Stroke(width = 1.6.dp.toPx())
                                             )
-                                            val arm = minOf(9.dp.toPx() * invZoom, size.width * 0.25f, size.height * 0.25f)
-                                            val sw = 2.dp.toPx() * invZoom
+                                            val arm = minOf(9.dp.toPx(), size.width * 0.25f, size.height * 0.25f)
+                                            val sw = 2.dp.toPx()
                                             val cornerPath = Path().apply {
                                                 moveTo(0f, arm); lineTo(0f, 0f); lineTo(arm, 0f)
                                                 moveTo(size.width - arm, 0f); lineTo(size.width, 0f); lineTo(size.width, arm)
@@ -879,7 +883,7 @@ fun CropWorkspaceCanvas(
                         .padding(8.dp)
                 ) {
                     Text(
-                        text = "Canvas Zoom ${String.format(java.util.Locale.getDefault(), "%.1fx", zoom)} • Crop Locked",
+                        text = "Zoom ${String.format(java.util.Locale.getDefault(), "%.1fx", zoom)} • Crop Fixed",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold

@@ -280,6 +280,7 @@ fun HomeScreen(
         overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 74.dp, bottom = 14.dp),
         overlayAlignment = Alignment.Center,
         maxOverlayHeightFraction = 0.72f,
+        onDismiss = { showEncodingInfoOverlay = false },
         infoContent = {
             FloatingInfoItemRow(
                 label = "Codec",

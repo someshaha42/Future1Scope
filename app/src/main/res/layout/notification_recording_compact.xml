@@ -4,8 +4,8 @@
     android:layout_height="wrap_content"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingTop="2dp"
-    android:paddingBottom="2dp">
+    android:paddingTop="4dp"
+    android:paddingBottom="4dp">
 
     <ImageView
         android:id="@+id/notif_compact_dot"
@@ -18,44 +18,60 @@
         android:id="@+id/notif_compact_timer"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:layout_weight="1"
         android:fontFamily="monospace"
         android:maxLines="1"
         android:text="00:00:00"
         android:textColor="@color/notif_text_primary"
-        android:textSize="16sp"
+        android:textSize="15sp"
         android:textStyle="bold" />
 
     <TextView
-        android:id="@+id/notif_compact_pause_resume"
+        android:id="@+id/notif_compact_pause"
         android:layout_width="wrap_content"
-        android:layout_height="36dp"
-        android:layout_marginEnd="6dp"
+        android:layout_height="34dp"
+        android:layout_marginEnd="4dp"
         android:background="@drawable/bg_notif_pill_pause"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
         android:text="@string/notification_action_pause"
         android:textColor="#FFFFFF"
-        android:textSize="12sp"
+        android:textSize="11.5sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/notif_compact_resume"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_marginEnd="4dp"
+        android:background="@drawable/bg_notif_pill_resume"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:text="@string/notification_action_play"
+        android:textColor="#FFFFFF"
+        android:textSize="11.5sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/notif_compact_stop"
         android:layout_width="wrap_content"
-        android:layout_height="36dp"
+        android:layout_height="34dp"
         android:background="@drawable/bg_notif_pill_stop"
         android:clickable="true"
         android:focusable="true"
         android:gravity="center"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
         android:text="@string/notification_action_stop"
         android:textColor="#FFFFFF"
-        android:textSize="12sp"
+        android:textSize="11.5sp"
         android:textStyle="bold" />
 
 </LinearLayout>

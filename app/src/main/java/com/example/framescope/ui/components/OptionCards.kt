@@ -424,12 +424,14 @@ fun FloatingPassThroughInfoContainer(
     overlayPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 72.dp),
     overlayAlignment: Alignment = Alignment.Center,
     maxOverlayHeightFraction: Float = 0.68f,
+    onDismiss: () -> Unit = {},
     infoContent: @Composable ColumnScope.() -> Unit,
     screenContent: @Composable BoxScope.() -> Unit
 ) {
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
     val latestVisible by rememberUpdatedState(visible)
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
 
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -466,15 +468,30 @@ fun FloatingPassThroughInfoContainer(
                         offset = topLeft,
                         size = Size(oCoords.size.width.toFloat(), oCoords.size.height.toFloat())
                     )
+                    val touchSlop = viewConfiguration.touchSlop
                     if (!overlayRect.contains(down.position)) {
+                        var totalMoved = 0f
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                if (totalMoved <= touchSlop) {
+                                    change.consume()
+                                    latestOnDismiss()
+                                }
+                                break
+                            }
+                            totalMoved += change.positionChange().getDistance()
+                        }
                         return@awaitEachGesture
                     }
 
-                    // Do NOT consume down: taps must pass cleanly to underlying buttons.
+                    // Do NOT consume down: taps inside text pass cleanly to underlying buttons.
                     var totalDx = 0f
                     var totalDy = 0f
                     var isDraggingOverlay = false
-                    val touchSlop = viewConfiguration.touchSlop
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(down.uptimeMillis, down.position)
 

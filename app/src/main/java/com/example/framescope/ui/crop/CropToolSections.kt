@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -36,7 +37,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -1258,12 +1259,12 @@ internal fun RecentProjectsSection(
                             .testTag("recent_project_item_$index")
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // Tapping project card opens the media directly in the phone's default Gallery viewer
+                            // Tapping project card opens directly in Edit mode
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                                    .clickable { onOpenInGallery(project) }
+                                    .clickable { onEditProject(project) }
                                     .padding(10.dp)
                                     .testTag("open_project_item_$index"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1284,14 +1285,6 @@ internal fun RecentProjectsSection(
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
                                         )
-                                        if (project.mediaType == CropMediaType.VIDEO) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayCircleOutline,
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.9f),
-                                                modifier = Modifier.size(24.dp)
-                                            )
-                                        }
                                     } else {
                                         Icon(
                                             imageVector = if (project.mediaType == CropMediaType.VIDEO) {
@@ -1417,6 +1410,27 @@ internal fun RecentProjectsSection(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+
+                                Surface(
+                                    shape = CircleShape,
+                                    color = FrameScopeColors.SelectionBlueTint,
+                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(CircleShape)
+                                        .clickable { onOpenInGallery(project) }
+                                        .testTag("play_project_item_$index")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "Play ${project.title}",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                }
                             }
 
                             HorizontalDivider(
@@ -1424,7 +1438,7 @@ internal fun RecentProjectsSection(
                                 color = FrameScopeColors.BorderSubtle.copy(alpha = 0.7f)
                             )
 
-                            // Bottom Action Bar: Remove on the LEFT, Share & Edit Project on the RIGHT
+                            // Bottom Action Bar: Remove on the LEFT, Share on the RIGHT
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1465,74 +1479,36 @@ internal fun RecentProjectsSection(
                                     }
                                 }
 
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = FrameScopeColors.ElevatedSurface,
+                                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onShareProject(project) }
+                                        .testTag("share_project_item_$index")
                                 ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = FrameScopeColors.ElevatedSurface,
-                                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onShareProject(project) }
-                                            .testTag("share_project_item_$index")
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Share,
-                                                contentDescription = "Share ${project.title}",
-                                                tint = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = "Share",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 11.5.sp
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = FrameScopeColors.SelectionBlueTint,
-                                        border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { onEditProject(project) }
-                                            .testTag("edit_project_item_$index")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Edit,
-                                                contentDescription = "Edit project ${project.title}",
-                                                tint = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = "Edit Project",
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 11.5.sp
-                                                ),
-                                                color = FrameScopeColors.TextPrimary,
-                                                maxLines = 1
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Share,
+                                            contentDescription = "Share ${project.title}",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Share",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 11.5.sp
+                                            ),
+                                            color = FrameScopeColors.TextPrimary,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }

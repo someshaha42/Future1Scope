@@ -103,7 +103,10 @@ object CropExportManager {
             bitrateModeName = rec?.bitrateModeName ?: VideoBitrateMode.ORIGINAL_PRESERVATION.name,
             customBitrateMbps = rec?.customBitrateMbps ?: 12f,
             selectedFormatLabel = rec?.selectedFormatLabel ?: request.formatLabel,
-            hasSavedEditSnapshot = true
+            hasSavedEditSnapshot = true,
+            objectZoom = rec?.objectZoom ?: 1f,
+            objectPanX = rec?.objectPanX ?: 0f,
+            objectPanY = rec?.objectPanY ?: 0f
         )
         pendingWorkspaceRequests[jobId] = request
         _jobs.update { current -> current + job }
@@ -267,7 +270,10 @@ object CropExportManager {
             bitrateModeName = project.bitrateModeName,
             customBitrateMbps = project.customBitrateMbps,
             selectedFormatLabel = fallbackFormat,
-            hasSavedEditSnapshot = true
+            hasSavedEditSnapshot = true,
+            objectZoom = project.objectZoom,
+            objectPanX = project.objectPanX,
+            objectPanY = project.objectPanY
         )
         pendingShareRequests[jobId] = CropShareExportRequest(
             project = project,

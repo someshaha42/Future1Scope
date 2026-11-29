@@ -40,6 +40,8 @@ import com.example.framescope.crop.PipOverlayTrack
 import com.example.framescope.crop.TimelineSegment
 import com.example.framescope.crop.VideoBitrateMode
 import com.example.framescope.crop.VideoExportFormatOption
+import com.example.framescope.crop.clampObjectPan
+import com.example.framescope.crop.computeEffectiveSourceCropRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -156,7 +158,10 @@ data class CropToolUiState(
                     bitrateModeName = item.bitrateModeName,
                     customBitrateMbps = item.customBitrateMbps,
                     selectedFormatLabel = item.selectedFormatLabel,
-                    hasSavedEditSnapshot = item.hasSavedEditSnapshot
+                    hasSavedEditSnapshot = item.hasSavedEditSnapshot,
+                    objectZoom = item.objectZoom,
+                    objectPanX = item.objectPanX,
+                    objectPanY = item.objectPanY
                 )
             }
             val liveMap = allExportJobs
@@ -176,6 +181,9 @@ data class CropToolUiState(
 
     val activeCropRect: NormalizedCropRect
         get() = selectedPipTrack?.cropRect ?: cropRect
+
+    val effectiveCropRect: NormalizedCropRect
+        get() = computeEffectiveSourceCropRect(cropRect, zoom, panOffset.x, panOffset.y)
 
     val activeAspectRatio: CropAspectRatio
         get() = selectedPipTrack?.aspectRatio ?: aspectRatio
@@ -247,16 +255,17 @@ data class CropToolUiState(
                     pip.opacity
                 )
             }
+            val resolvedCrop = effectiveCropRect
             return listOf(
                 pid,
                 info.mediaType.name,
                 String.format(
                     Locale.US,
                     "%.4f,%.4f,%.4f,%.4f",
-                    cropRect.left,
-                    cropRect.top,
-                    cropRect.right,
-                    cropRect.bottom
+                    resolvedCrop.left,
+                    resolvedCrop.top,
+                    resolvedCrop.right,
+                    resolvedCrop.bottom
                 ),
                 "${outputWidth}x${outputHeight}",
                 if (info.mediaType == CropMediaType.VIDEO) "${trimStartMs}-${trimEndMs}:$segSig" else "0-0:$currentVideoPositionMs",
@@ -289,7 +298,7 @@ data class CropToolUiState(
     val outputWidth: Int
         get() {
             val info = media ?: return 0
-            val raw = (cropRect.widthFraction * info.displayWidth).roundToInt()
+            val raw = (effectiveCropRect.widthFraction * info.displayWidth).roundToInt()
             return if (info.mediaType == CropMediaType.VIDEO) {
                 (raw and 1.inv()).coerceIn(16, info.displayWidth)
             } else {
@@ -300,7 +309,7 @@ data class CropToolUiState(
     val outputHeight: Int
         get() {
             val info = media ?: return 0
-            val raw = (cropRect.heightFraction * info.displayHeight).roundToInt()
+            val raw = (effectiveCropRect.heightFraction * info.displayHeight).roundToInt()
             return if (info.mediaType == CropMediaType.VIDEO) {
                 (raw and 1.inv()).coerceIn(16, info.displayHeight)
             } else {
@@ -360,8 +369,9 @@ data class CropToolUiState(
             if (locked != null && locked > 0f) {
                 return locked.coerceIn(0.2f, 5f)
             }
-            val cropW = (cropRect.widthFraction * info.displayWidth).coerceAtLeast(1f)
-            val cropH = (cropRect.heightFraction * info.displayHeight).coerceAtLeast(1f)
+            val eff = effectiveCropRect
+            val cropW = (eff.widthFraction * info.displayWidth).coerceAtLeast(1f)
+            val cropH = (eff.heightFraction * info.displayHeight).coerceAtLeast(1f)
             return (cropW / cropH).coerceIn(0.2f, 5f)
         }
 }
@@ -509,7 +519,10 @@ class CropToolViewModel(
         cropRect = cropRect,
         aspectRatio = aspectRatio,
         customAspectWidth = customAspectWidth,
-        customAspectHeight = customAspectHeight
+        customAspectHeight = customAspectHeight,
+        zoom = zoom,
+        panX = panOffset.x,
+        panY = panOffset.y
     )
 
     private fun pushHistory(previous: CropEditSnapshot, current: CropEditSnapshot) {
@@ -557,11 +570,15 @@ class CropToolViewModel(
         val curSnap = _uiState.value.toSnapshot()
         redoStack.addLast(curSnap)
         _uiState.update { state ->
+            val z = prevSnap.zoom.coerceIn(1f, 20f)
+            val (px, py) = clampObjectPan(prevSnap.panX, prevSnap.panY, prevSnap.cropRect, z)
             state.copy(
                 cropRect = prevSnap.cropRect,
                 aspectRatio = prevSnap.aspectRatio,
                 customAspectWidth = prevSnap.customAspectWidth,
                 customAspectHeight = prevSnap.customAspectHeight,
+                zoom = z,
+                panOffset = Offset(px, py),
                 customAspectError = null
             ).withHistoryFlags().withDynamicSupport()
         }
@@ -575,11 +592,15 @@ class CropToolViewModel(
         val curSnap = _uiState.value.toSnapshot()
         undoStack.addLast(curSnap)
         _uiState.update { state ->
+            val z = nextSnap.zoom.coerceIn(1f, 20f)
+            val (px, py) = clampObjectPan(nextSnap.panX, nextSnap.panY, nextSnap.cropRect, z)
             state.copy(
                 cropRect = nextSnap.cropRect,
                 aspectRatio = nextSnap.aspectRatio,
                 customAspectWidth = nextSnap.customAspectWidth,
                 customAspectHeight = nextSnap.customAspectHeight,
+                zoom = z,
+                panOffset = Offset(px, py),
                 customAspectError = null
             ).withHistoryFlags().withDynamicSupport()
         }
@@ -597,6 +618,8 @@ class CropToolViewModel(
                 aspectRatio = initialSnapshot.aspectRatio,
                 customAspectWidth = initialSnapshot.customAspectWidth,
                 customAspectHeight = initialSnapshot.customAspectHeight,
+                zoom = initialSnapshot.zoom,
+                panOffset = Offset(initialSnapshot.panX, initialSnapshot.panY),
                 customAspectError = null
             ).withHistoryFlags().withDynamicSupport()
         }
@@ -999,6 +1022,14 @@ class CropToolViewModel(
 
                 recycleMediaThumbnails(_uiState.value)
 
+                val restoredZoom = latestProject.objectZoom.coerceIn(1f, 20f)
+                val (restoredPanX, restoredPanY) = clampObjectPan(
+                    latestProject.objectPanX,
+                    latestProject.objectPanY,
+                    restoredCrop,
+                    restoredZoom
+                )
+
                 _uiState.update { prev ->
                     prev.copy(
                         isLoadingMedia = false,
@@ -1010,8 +1041,8 @@ class CropToolViewModel(
                         currentSourceUriString = latestProject.sourceUriString,
                         currentLocalCopyPath = latestProject.localCopyPath,
                         cropRect = restoredCrop,
-                        zoom = 1f,
-                        panOffset = Offset.Zero,
+                        zoom = restoredZoom,
+                        panOffset = Offset(restoredPanX, restoredPanY),
                         isZoomEnabled = false,
                         isPreviewMode = false,
                         canvasAspectMode = restoredCanvasMode,
@@ -1691,17 +1722,21 @@ class CropToolViewModel(
 
     fun updateTransform(newZoom: Float, newPan: Offset) {
         val safeZoom = if (newZoom.isFinite()) newZoom else 1f
-        val clampedZoom = safeZoom.coerceIn(1f, 10_000f)
+        val clampedZoom = safeZoom.coerceIn(1f, 20f)
         _uiState.update { state ->
+            val (cx, cy) = clampObjectPan(newPan.x, newPan.y, state.cropRect, clampedZoom)
             state.copy(
                 zoom = clampedZoom,
-                panOffset = if (clampedZoom <= 1.001f) Offset.Zero else newPan
+                panOffset = Offset(cx, cy)
             )
         }
     }
 
     fun updatePan(newPan: Offset) {
-        _uiState.update { it.copy(panOffset = newPan) }
+        _uiState.update { state ->
+            val (cx, cy) = clampObjectPan(newPan.x, newPan.y, state.cropRect, state.zoom)
+            state.copy(panOffset = Offset(cx, cy))
+        }
     }
 
     fun updateCropRect(newCrop: NormalizedCropRect) {
@@ -1716,7 +1751,11 @@ class CropToolViewModel(
                 bottom = newCrop.bottom.coerceIn(t + minSpan, 1f)
             )
             if (state.selectedTrackId == MAIN_TRACK_ID) {
-                state.copy(cropRect = sanitized).withHistoryFlags()
+                val (cx, cy) = clampObjectPan(state.panOffset.x, state.panOffset.y, sanitized, state.zoom)
+                state.copy(
+                    cropRect = sanitized,
+                    panOffset = Offset(cx, cy)
+                ).withHistoryFlags()
             } else {
                 state.copy(
                     pipTracks = state.pipTracks.map { pip ->
@@ -1770,9 +1809,11 @@ class CropToolViewModel(
                 1f
             }
             val centered = computeCenteredCropRect(info.displayWidth, info.displayHeight, targetRatio)
+            val (cx, cy) = clampObjectPan(stateBefore.panOffset.x, stateBefore.panOffset.y, centered, stateBefore.zoom)
             val nextState = stateBefore.copy(
                 aspectRatio = CropAspectRatio.CUSTOM,
                 cropRect = centered,
+                panOffset = Offset(cx, cy),
                 customAspectError = null
             )
             pushHistory(prevSnap, nextState.toSnapshot())
@@ -1787,9 +1828,11 @@ class CropToolViewModel(
             computeCenteredCropRect(info.displayWidth, info.displayHeight, ratio.ratio!!)
         }
 
+        val (cx, cy) = clampObjectPan(stateBefore.panOffset.x, stateBefore.panOffset.y, centered, stateBefore.zoom)
         val nextState = stateBefore.copy(
             aspectRatio = ratio,
             cropRect = centered,
+            panOffset = Offset(cx, cy),
             customAspectError = null
         )
         pushHistory(prevSnap, nextState.toSnapshot())
@@ -1860,12 +1903,14 @@ class CropToolViewModel(
         }
 
         val prevSnap = stateBefore.toSnapshot()
+        val (cx, cy) = clampObjectPan(stateBefore.panOffset.x, stateBefore.panOffset.y, centered, stateBefore.zoom)
         val nextState = stateBefore.copy(
             aspectRatio = CropAspectRatio.CUSTOM,
             customAspectWidth = cleanW,
             customAspectHeight = cleanH,
             customAspectError = null,
-            cropRect = centered
+            cropRect = centered,
+            panOffset = Offset(cx, cy)
         )
         pushHistory(prevSnap, nextState.toSnapshot())
         _uiState.value = nextState.withHistoryFlags().withDynamicSupport()
@@ -2017,7 +2062,7 @@ class CropToolViewModel(
 
         val request = CropWorkspaceExportRequest(
             media = media,
-            cropRect = state.cropRect,
+            cropRect = state.effectiveCropRect,
             imageFormat = state.selectedImageFormat,
             videoFormat = state.selectedVideoFormat,
             formatLabel = formatLabel,
@@ -2141,19 +2186,30 @@ class CropToolViewModel(
             current.selectedVideoFormat
         }
 
+        val restoredZoom = job.objectZoom.coerceIn(1f, 20f)
+        val (restoredPanX, restoredPanY) = clampObjectPan(
+            job.objectPanX,
+            job.objectPanY,
+            restoredCrop,
+            restoredZoom
+        )
+
         val nextSnap = CropEditSnapshot(
             cropRect = restoredCrop,
             aspectRatio = restoredAspect,
             customAspectWidth = job.customAspectWidth,
-            customAspectHeight = job.customAspectHeight
+            customAspectHeight = job.customAspectHeight,
+            zoom = restoredZoom,
+            panX = restoredPanX,
+            panY = restoredPanY
         )
         pushHistory(prevSnap, nextSnap)
 
         _uiState.update { state ->
             state.copy(
                 cropRect = restoredCrop,
-                zoom = 1f,
-                panOffset = Offset.Zero,
+                zoom = restoredZoom,
+                panOffset = Offset(restoredPanX, restoredPanY),
                 isZoomEnabled = false,
                 isPreviewMode = false,
                 canvasAspectMode = restoredCanvasMode,
@@ -2374,7 +2430,10 @@ class CropToolViewModel(
             lastExportedConfigSignature = existing?.lastExportedConfigSignature,
             exportHistory = ((existing?.exportHistory ?: emptyList()) + state.currentProjectExportHistory)
                 .distinctBy { it.jobId }
-                .sortedBy { it.clickedAtMs }
+                .sortedBy { it.clickedAtMs },
+            objectZoom = state.zoom,
+            objectPanX = state.panOffset.x,
+            objectPanY = state.panOffset.y
         )
     }
 

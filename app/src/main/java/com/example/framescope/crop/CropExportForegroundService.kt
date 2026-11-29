@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
@@ -26,6 +27,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class CropExportForegroundService : Service() {
@@ -42,6 +44,8 @@ class CropExportForegroundService : Service() {
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val notifyDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val notifyScope = CoroutineScope(SupervisorJob() + notifyDispatcher)
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeNotificationIds = ConcurrentHashMap<String, Int>()
     private val lastNotifyByJobId = ConcurrentHashMap<String, Pair<Long, Int>>()
@@ -256,7 +260,10 @@ class CropExportForegroundService : Service() {
                         bitrateModeName = rec?.bitrateModeName ?: initialJob.bitrateModeName,
                         customBitrateMbps = rec?.customBitrateMbps ?: initialJob.customBitrateMbps,
                         selectedFormatLabel = rec?.selectedFormatLabel ?: request.formatLabel,
-                        hasSavedEditSnapshot = true
+                        hasSavedEditSnapshot = true,
+                        objectZoom = rec?.objectZoom ?: initialJob.objectZoom,
+                        objectPanX = rec?.objectPanX ?: initialJob.objectPanX,
+                        objectPanY = rec?.objectPanY ?: initialJob.objectPanY
                     )
                     val updatedRecord = repo.recordCompletedExport(
                         projectId = projectId,
@@ -362,11 +369,17 @@ class CropExportForegroundService : Service() {
 
             val safeLeft = project.cropLeft.coerceIn(0f, 0.9999f)
             val safeTop = project.cropTop.coerceIn(0f, 0.9999f)
-            val crop = NormalizedCropRect(
+            val rawCrop = NormalizedCropRect(
                 left = safeLeft,
                 top = safeTop,
                 right = project.cropRight.coerceIn(safeLeft + 0.0001f, 1f),
                 bottom = project.cropBottom.coerceIn(safeTop + 0.0001f, 1f)
+            )
+            val crop = computeEffectiveSourceCropRect(
+                cropRect = rawCrop,
+                zoom = project.objectZoom,
+                panX = project.objectPanX,
+                panY = project.objectPanY
             )
             val outW = (crop.widthFraction * inspected.displayWidth).roundToInt().let { raw ->
                 if (inspected.mediaType == CropMediaType.VIDEO) (raw and 1.inv()).coerceIn(16, inspected.displayWidth)
@@ -509,10 +522,10 @@ class CropExportForegroundService : Service() {
                         fileName = result.fileName,
                         savedToGallery = result.savedToGallery,
                         galleryUriString = result.galleryUriString,
-                        cropLeft = crop.left,
-                        cropTop = crop.top,
-                        cropRight = crop.right,
-                        cropBottom = crop.bottom,
+                        cropLeft = rawCrop.left,
+                        cropTop = rawCrop.top,
+                        cropRight = rawCrop.right,
+                        cropBottom = rawCrop.bottom,
                         aspectRatioName = project.aspectRatioName,
                         customAspectWidth = project.customAspectWidth,
                         customAspectHeight = project.customAspectHeight,
@@ -524,7 +537,10 @@ class CropExportForegroundService : Service() {
                         bitrateModeName = VideoBitrateMode.ORIGINAL_PRESERVATION.name,
                         customBitrateMbps = customBitrateMbps,
                         selectedFormatLabel = formatLabel,
-                        hasSavedEditSnapshot = true
+                        hasSavedEditSnapshot = true,
+                        objectZoom = project.objectZoom,
+                        objectPanX = project.objectPanX,
+                        objectPanY = project.objectPanY
                     )
                     val updatedRecord = repo.recordCompletedExport(
                         projectId = project.id,
@@ -688,9 +704,13 @@ class CropExportForegroundService : Service() {
             return
         }
         lastNotifyByJobId[jobKey] = now to pct
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        runCatching {
-            nm.notify(job.notificationId, buildJobProgressNotification(job))
+        notifyScope.launch {
+            val latestJob = CropExportManager.getJob(jobKey) ?: return@launch
+            if (latestJob.status != CropExportJobStatus.RUNNING) return@launch
+            val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+            runCatching {
+                nm.notify(latestJob.notificationId, buildJobProgressNotification(latestJob))
+            }
         }
     }
 
@@ -773,6 +793,8 @@ class CropExportForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        notifyScope.cancel()
+        runCatching { notifyDispatcher.close() }
         serviceScope.cancel()
         super.onDestroy()
     }

@@ -99,7 +99,7 @@ fun WelcomeScreen(
         }
         timelineProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 4000, easing = LinearEasing)
+            animationSpec = tween(durationMillis = 3500, easing = LinearEasing)
         )
         if (!hasEntered) {
             hasEntered = true

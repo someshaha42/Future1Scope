@@ -327,6 +327,7 @@ fun CropToolScreen(
     AeroGlassBackground {
         FloatingPassThroughInfoContainer(
             visible = showMediaInfoOverlay && isWorkspaceEditingVisible && state.media != null,
+            onDismiss = { showMediaInfoOverlay = false },
             overlayTestTag = "crop_media_info_overlay",
             overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 86.dp, bottom = 20.dp),
             overlayAlignment = Alignment.Center,
