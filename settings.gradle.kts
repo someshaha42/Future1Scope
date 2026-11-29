@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "FrameScope"
+rootProject.name = "Tool Master"
 include(":app")

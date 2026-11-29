@@ -17,12 +17,12 @@ class CropExportsRepository(private val context: Context) {
 
     fun getVideoExportsDirectory(): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
-        return File(base, "FrameScopeCrops").apply { if (!exists()) mkdirs() }
+        return File(base, "ToolMasterCrops").apply { if (!exists()) mkdirs() }
     }
 
     fun getImageExportsDirectory(): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: context.filesDir
-        return File(base, "FrameScopeCrops").apply { if (!exists()) mkdirs() }
+        return File(base, "ToolMasterCrops").apply { if (!exists()) mkdirs() }
     }
 
     fun formatClockDateTitle(timestampMs: Long = System.currentTimeMillis()): String {
@@ -71,7 +71,7 @@ class CropExportsRepository(private val context: Context) {
 
         val videoDirs = listOfNotNull(
             getVideoExportsDirectory(),
-            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.let { File(it, "FrameScope") }
+            context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)?.let { File(it, "ToolMaster") }
         )
         videoDirs.distinctBy { it.absolutePath }.forEach { dir ->
             dir.listFiles { f ->
@@ -84,7 +84,7 @@ class CropExportsRepository(private val context: Context) {
 
         val imageDirs = listOfNotNull(
             getImageExportsDirectory(),
-            context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.let { File(it, "FrameScope") }
+            context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)?.let { File(it, "ToolMaster") }
         )
         imageDirs.distinctBy { it.absolutePath }.forEach { dir ->
             dir.listFiles { f ->

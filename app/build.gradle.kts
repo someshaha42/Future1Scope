@@ -11,7 +11,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.aistudio.framescope.xq7mkp"
+        applicationId = "com.aistudio.toolmaster.k8vrnz"
         minSdk = 36
         // Raise targetSdk to 37 only after completing Android 17 device/emulator compatibility testing.
         targetSdk = 36

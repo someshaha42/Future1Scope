@@ -81,7 +81,7 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FrameScope-Debug-APK
+          name: ToolMaster-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
@@ -92,13 +92,13 @@ jobs:
         run: |
           TAG="debug-build-${{ github.run_number }}"
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          TITLE="FrameScope Debug APK (#${{ github.run_number }})"
-          NOTES="Automated debug APK build for commit ${{ github.sha }} on branch ${{ github.ref_name }}."
+          TITLE="Tool Master Debug APK (#${{ github.run_number }})"
+          NOTES="Automated Tool Master debug APK build for commit ${{ github.sha }} on branch ${{ github.ref_name }}."
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK_PATH#FrameScope-debug.apk" --clobber
+            gh release upload "$TAG" "$APK_PATH#ToolMaster-debug.apk" --clobber
           else
-            gh release create "$TAG" "$APK_PATH#FrameScope-debug.apk" \
+            gh release create "$TAG" "$APK_PATH#ToolMaster-debug.apk" \
               --title "$TITLE" \
               --notes "$NOTES" \
               --latest

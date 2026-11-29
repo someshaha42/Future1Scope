@@ -158,8 +158,7 @@ private enum class ActiveFloatingCropSlider {
 
 @Composable
 fun CropToolScreen(
-    onBack: () -> Unit,
-    onPlayVideo: (String) -> Unit
+    onBack: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val viewModel: CropToolViewModel = viewModel(
@@ -465,23 +464,25 @@ fun CropToolScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    NeumorphicIconButton(
-                        onClick = {
-                            viewModel.saveProjectOnExit()
-                            onBack()
-                        },
-                        modifier = Modifier.testTag("crop_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = FrameScopeColors.TextPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (onBack != null) {
+                        NeumorphicIconButton(
+                            onClick = {
+                                viewModel.saveProjectOnExit()
+                                onBack()
+                            },
+                            modifier = Modifier.testTag("crop_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = FrameScopeColors.TextPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
                     }
-                    Spacer(modifier = Modifier.width(14.dp))
                     Text(
-                        text = stringResource(R.string.crop_tool_title),
+                        text = stringResource(R.string.app_name),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = FrameScopeColors.TextPrimary,
                         modifier = Modifier.weight(1f)

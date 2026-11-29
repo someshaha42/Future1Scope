@@ -1,6 +1,6 @@
 {
-  "name": "FrameScope",
-  "description": "Native Android screen recorder built with Kotlin and Jetpack Compose featuring H.264 hardware encoding, orientation policies, configurable bitrate, and internal or microphone audio capture.",
+  "name": "Tool Master",
+  "description": "Standalone Android media crop tool built with Kotlin and Jetpack Compose featuring image and video cropping, timeline trimming, custom bitrate/codec export, and live preview.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
