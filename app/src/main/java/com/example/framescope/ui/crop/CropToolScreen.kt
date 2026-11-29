@@ -53,6 +53,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.CropFree
 import android.text.format.DateFormat
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Close
@@ -170,6 +171,7 @@ fun CropToolScreen(
     var previewImageProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var viewingRecentProjectId by rememberSaveable { mutableStateOf<String?>(null) }
     var viewingExportJobId by rememberSaveable { mutableStateOf<String?>(null) }
+    var isLiveExportPreviewOpen by rememberSaveable { mutableStateOf(false) }
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var viewingProjectInfo by remember { mutableStateOf<CropProjectRecord?>(null) }
@@ -208,6 +210,7 @@ fun CropToolScreen(
         if (state.showImportPanel) {
             activeFloatingSlider = ActiveFloatingCropSlider.NONE
             showMediaInfoOverlay = false
+            isLiveExportPreviewOpen = false
             viewModel.refreshRecentProjects()
         }
     }
@@ -266,11 +269,11 @@ fun CropToolScreen(
         viewModel.clearMessage()
     }
 
-    BackHandler(enabled = state.isPreviewMode && viewingRecentProjectId == null && viewingExportJobId == null) {
+    BackHandler(enabled = state.isPreviewMode && viewingRecentProjectId == null && viewingExportJobId == null && !isLiveExportPreviewOpen) {
         viewModel.exitPreviewMode()
     }
 
-    BackHandler(enabled = !state.isPreviewMode && !state.showImportPanel && state.media != null && viewingRecentProjectId == null && viewingExportJobId == null) {
+    BackHandler(enabled = !state.isPreviewMode && !state.showImportPanel && state.media != null && viewingRecentProjectId == null && viewingExportJobId == null && !isLiveExportPreviewOpen) {
         viewModel.openImportPanel()
     }
 
@@ -905,6 +908,44 @@ fun CropToolScreen(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
+                                    color = if (isLiveExportPreviewOpen) {
+                                        FrameScopeColors.SelectionBlue
+                                    } else {
+                                        FrameScopeColors.SelectionBlueTint
+                                    },
+                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            if (state.isVideoPlaying) {
+                                                viewModel.toggleVideoPlayPause()
+                                            }
+                                            activeFloatingSlider = ActiveFloatingCropSlider.NONE
+                                            showMediaInfoOverlay = false
+                                            isLiveExportPreviewOpen = true
+                                        }
+                                        .testTag("crop_player_preview_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CropFree,
+                                            contentDescription = "Preview export in player",
+                                            tint = if (isLiveExportPreviewOpen) {
+                                                Color.White
+                                            } else {
+                                                FrameScopeColors.SelectionBlue
+                                            },
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
                                     color = if (state.isPreviewMode) {
                                         FrameScopeColors.SelectionBlue
                                     } else {
@@ -1016,6 +1057,13 @@ fun CropToolScreen(
         }
         }
 
+        val activeLivePreviewProject = remember(isLiveExportPreviewOpen) {
+            if (isLiveExportPreviewOpen) {
+                viewModel.buildLivePreviewProjectRecord()
+            } else {
+                null
+            }
+        }
         val activeExportJob = viewingExportJobId?.let { jobId ->
             state.projectExportJobs.firstOrNull { it.jobId == jobId }
         }
@@ -1025,18 +1073,21 @@ fun CropToolScreen(
         val activeRecentViewerProject = viewingRecentProjectId?.let { selectedId ->
             state.recentProjects.firstOrNull { it.id == selectedId }
         }
-        val activeViewerProject = activeExportViewerProject ?: activeRecentViewerProject
-        val viewerProjectList = if (activeExportViewerProject != null) {
-            listOf(activeExportViewerProject)
-        } else {
-            state.recentProjects
+        val activeViewerProject = activeLivePreviewProject
+            ?: activeExportViewerProject
+            ?: activeRecentViewerProject
+        val viewerProjectList = when {
+            activeLivePreviewProject != null -> listOf(activeLivePreviewProject)
+            activeExportViewerProject != null -> listOf(activeExportViewerProject)
+            else -> state.recentProjects
         }
 
         if (activeViewerProject != null) {
             key(
                 activeViewerProject.id,
                 activeViewerProject.exportedFilePath,
-                activeViewerProject.exportedGalleryUriString
+                activeViewerProject.exportedGalleryUriString,
+                isLiveExportPreviewOpen
             ) {
                 ProjectMediaViewer(
                     project = activeViewerProject,
@@ -1045,6 +1096,7 @@ fun CropToolScreen(
                     exportProgress = state.shareExportProgress,
                     exportStatusText = state.shareExportStatus,
                     onBack = {
+                        isLiveExportPreviewOpen = false
                         viewingExportJobId = null
                         viewingRecentProjectId = null
                     },

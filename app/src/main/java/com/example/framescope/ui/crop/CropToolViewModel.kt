@@ -2276,6 +2276,32 @@ class CropToolViewModel(
         )
     }
 
+    fun buildLivePreviewProjectRecord(): CropProjectRecord? {
+        val state = _uiState.value
+        val base = buildProjectRecordFromState(state) ?: return null
+        val effectiveCrop = computeEffectiveSourceCropRect(
+            cropRect = state.cropRect,
+            zoom = state.zoom,
+            panX = state.panOffset.x,
+            panY = state.panOffset.y
+        )
+        return base.copy(
+            exportedFilePath = null,
+            exportedGalleryUriString = null,
+            exportedFormatLabel = null,
+            exportedWidth = 0,
+            exportedHeight = 0,
+            exportedDurationMs = 0L,
+            cropLeft = effectiveCrop.left,
+            cropTop = effectiveCrop.top,
+            cropRight = effectiveCrop.right,
+            cropBottom = effectiveCrop.bottom,
+            objectZoom = 1f,
+            objectPanX = 0f,
+            objectPanY = 0f
+        )
+    }
+
     fun cancelShareProjectExport() {
         val activeJobId = CropExportManager.shareState.value.activeJobId
         if (!activeJobId.isNullOrBlank()) {

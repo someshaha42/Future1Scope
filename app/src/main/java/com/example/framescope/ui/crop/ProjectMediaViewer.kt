@@ -59,6 +59,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Info
@@ -157,6 +158,7 @@ import com.example.framescope.crop.CanvasAspectMode
 import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.NormalizedCropRect
+import com.example.framescope.crop.computeEffectiveSourceCropRect
 import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.ui.theme.FrameScopeColors
 import kotlinx.coroutines.Dispatchers
@@ -653,11 +655,17 @@ internal fun ProjectMediaViewer(
     val draftCrop = remember(project) {
         val l = project.cropLeft.coerceIn(0f, 0.9999f)
         val t = project.cropTop.coerceIn(0f, 0.9999f)
-        NormalizedCropRect(
+        val rawCrop = NormalizedCropRect(
             left = l,
             top = t,
             right = project.cropRight.coerceIn(l + 0.0001f, 1f),
             bottom = project.cropBottom.coerceIn(t + 0.0001f, 1f)
+        )
+        computeEffectiveSourceCropRect(
+            cropRect = rawCrop,
+            zoom = project.objectZoom,
+            panX = project.objectPanX,
+            panY = project.objectPanY
         )
     }
     val applyDraftCrop = !playbackSource.isExportedFile && (
@@ -1333,32 +1341,115 @@ internal fun ProjectMediaViewer(
                                     }
                                 }
 
-                                FloatingViewerIconButton(
-                                    onClick = {
-                                        isLandscape = !isLandscape
-                                        controlsInteractionNonce++
-                                    },
-                                    modifier = Modifier.testTag("viewer_rotate_button")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.ScreenRotation,
-                                        contentDescription = if (isLandscape) {
-                                            "Rotate to portrait"
-                                        } else {
-                                            "Rotate to landscape"
+                                    FloatingViewerPill(
+                                        onClick = {
+                                            if (!isExportingForShare) onBack()
                                         },
-                                        tint = if (isLandscape) GoogleFilesAccentBlue else Color.White,
-                                        modifier = Modifier.size(22.dp)
-                                    )
+                                        modifier = Modifier.testTag("viewer_exit_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .background(
+                                                    color = Color.Black.copy(alpha = 0.42f),
+                                                    shape = RoundedCornerShape(50)
+                                                )
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = Color.White.copy(alpha = 0.28f),
+                                                    shape = RoundedCornerShape(50)
+                                                )
+                                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                                contentDescription = "Exit player",
+                                                tint = GoogleFilesAccentBlue,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "Exit",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    shadow = ViewerFloatingTextShadow
+                                                ),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    FloatingViewerIconButton(
+                                        onClick = {
+                                            isLandscape = !isLandscape
+                                            controlsInteractionNonce++
+                                        },
+                                        modifier = Modifier.testTag("viewer_rotate_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ScreenRotation,
+                                            contentDescription = if (isLandscape) {
+                                                "Rotate to portrait"
+                                            } else {
+                                                "Rotate to landscape"
+                                            },
+                                            tint = if (isLandscape) GoogleFilesAccentBlue else Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
                                 }
                             }
                         } else {
-                            // Photo Mode Bottom Bar: Single Tap-Only Transparent Floating Rotate Icon
+                            // Photo Mode Bottom Bar: Exit Pill + Transparent Floating Rotate Icon
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.End
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                             ) {
+                                FloatingViewerPill(
+                                    onClick = {
+                                        if (!isExportingForShare) onBack()
+                                    },
+                                    modifier = Modifier.testTag("viewer_exit_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .background(
+                                                color = Color.Black.copy(alpha = 0.42f),
+                                                shape = RoundedCornerShape(50)
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = Color.White.copy(alpha = 0.28f),
+                                                shape = RoundedCornerShape(50)
+                                            )
+                                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                                            contentDescription = "Exit player",
+                                            tint = GoogleFilesAccentBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Exit",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                shadow = ViewerFloatingTextShadow
+                                            ),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
                                 FloatingViewerIconButton(
                                     onClick = { isLandscape = !isLandscape },
                                     modifier = Modifier.testTag("viewer_rotate_button")
