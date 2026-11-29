@@ -167,7 +167,6 @@ fun CropToolScreen(
     var viewingExportJobId by rememberSaveable { mutableStateOf<String?>(null) }
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
-    var canvasMenuExpanded by remember { mutableStateOf(false) }
     var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCropSlider.NONE) }
     var showMediaInfoOverlay by rememberSaveable { mutableStateOf(false) }
 
@@ -354,14 +353,10 @@ fun CropToolScreen(
         topBar = {
             if (isWorkspaceEditingVisible) {
                 CropWorkspaceTopToolbar(
-                    canvasAspectMode = state.canvasAspectMode,
-                    canvasRatioSupport = state.cropCapabilities.canvasRatioSupport,
-                    canvasMenuExpanded = canvasMenuExpanded,
                     canUndo = state.canUndo,
                     canRedo = state.canRedo,
-                    canReset = state.canReset,
-                    isZoomEnabled = state.isZoomEnabled,
-                    isPreviewMode = state.isPreviewMode,
+                    isOpacityOpen = activeFloatingSlider == ActiveFloatingCropSlider.OPACITY,
+                    isInfoOpen = showMediaInfoOverlay,
                     onBack = {
                         if (state.isPreviewMode) {
                             viewModel.exitPreviewMode()
@@ -369,20 +364,18 @@ fun CropToolScreen(
                             viewModel.openImportPanel()
                         }
                     },
-                    onOpenCanvasMenu = {
-                        if (!state.isPreviewMode) {
-                            canvasMenuExpanded = true
-                        }
-                    },
-                    onDismissCanvasMenu = { canvasMenuExpanded = false },
-                    onSelectCanvasMode = { mode ->
-                        canvasMenuExpanded = false
-                        viewModel.selectCanvasAspectMode(mode)
-                    },
                     onUndo = viewModel::undo,
                     onRedo = viewModel::redo,
-                    onReset = viewModel::resetCropSelection,
-                    onToggleZoom = viewModel::toggleZoomMode
+                    onToggleOpacity = {
+                        activeFloatingSlider = if (activeFloatingSlider == ActiveFloatingCropSlider.OPACITY) {
+                            ActiveFloatingCropSlider.NONE
+                        } else {
+                            ActiveFloatingCropSlider.OPACITY
+                        }
+                    },
+                    onToggleInfo = {
+                        showMediaInfoOverlay = !showMediaInfoOverlay
+                    }
                 )
             } else {
                 Row(
@@ -623,7 +616,7 @@ fun CropToolScreen(
                                 cropRect = state.cropRect,
                                 zoom = state.zoom,
                                 panOffset = state.panOffset,
-                                isZoomEnabled = state.isZoomEnabled,
+                                isZoomEnabled = false,
                                 isPreviewMode = state.isPreviewMode,
                                 canvasAspectRatio = state.activeCanvasAspectRatio,
                                 cropCompositionAspectRatio = state.cropCompositionAspectRatio,
@@ -750,57 +743,6 @@ fun CropToolScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.Start),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val isOpacityOpen = activeFloatingSlider == ActiveFloatingCropSlider.OPACITY
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isOpacityOpen) {
-                                        FrameScopeColors.SelectionBlue
-                                    } else {
-                                        FrameScopeColors.InnerSurface
-                                    },
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isOpacityOpen) {
-                                            FrameScopeColors.SelectionBlue
-                                        } else {
-                                            FrameScopeColors.BorderSubtle
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            activeFloatingSlider = if (isOpacityOpen) {
-                                                ActiveFloatingCropSlider.NONE
-                                            } else {
-                                                ActiveFloatingCropSlider.OPACITY
-                                            }
-                                        }
-                                        .testTag("crop_opacity_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Contrast,
-                                            contentDescription = "Outside crop opacity",
-                                            tint = if (isOpacityOpen) Color.White else FrameScopeColors.SelectionBlue,
-                                            modifier = Modifier.size(17.dp)
-                                        )
-                                        Text(
-                                            text = "Opacity",
-                                            style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = if (isOpacityOpen) Color.White else FrameScopeColors.TextPrimary,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-
                                 if (media.mediaType == CropMediaType.VIDEO) {
                                     val isVolumeOpen = activeFloatingSlider == ActiveFloatingCropSlider.VOLUME
                                     Surface(
@@ -926,41 +868,6 @@ fun CropToolScreen(
                                                 FrameScopeColors.TextPrimary
                                             },
                                             maxLines = 1
-                                        )
-                                    }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (showMediaInfoOverlay) {
-                                        FrameScopeColors.SelectionBlue
-                                    } else {
-                                        FrameScopeColors.SelectionBlueTint
-                                    },
-                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { showMediaInfoOverlay = !showMediaInfoOverlay }
-                                        .testTag("crop_info_button")
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Info,
-                                            contentDescription = if (showMediaInfoOverlay) {
-                                                "Hide media & pipeline info"
-                                            } else {
-                                                "Show media & pipeline info"
-                                            },
-                                            tint = if (showMediaInfoOverlay) {
-                                                Color.White
-                                            } else {
-                                                FrameScopeColors.SelectionBlue
-                                            },
-                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -1101,22 +1008,15 @@ fun CropToolScreen(
 
 @Composable
 private fun CropWorkspaceTopToolbar(
-    canvasAspectMode: CanvasAspectMode,
-    canvasRatioSupport: Map<CanvasAspectMode, OptionSupportInfo>,
-    canvasMenuExpanded: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
-    canReset: Boolean,
-    isZoomEnabled: Boolean,
-    isPreviewMode: Boolean,
+    isOpacityOpen: Boolean,
+    isInfoOpen: Boolean,
     onBack: () -> Unit,
-    onOpenCanvasMenu: () -> Unit,
-    onDismissCanvasMenu: () -> Unit,
-    onSelectCanvasMode: (CanvasAspectMode) -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
-    onReset: () -> Unit,
-    onToggleZoom: () -> Unit
+    onToggleOpacity: () -> Unit,
+    onToggleInfo: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -1125,7 +1025,7 @@ private fun CropWorkspaceTopToolbar(
             .statusBarsPadding()
             .padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         IconButton(
             onClick = onBack,
@@ -1152,99 +1052,6 @@ private fun CropWorkspaceTopToolbar(
             modifier = Modifier.weight(1f)
         )
 
-        // Canvas Aspect Ratio Dropdown Control (independent of Crop Selection Aspect Ratio)
-        Box {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .alpha(if (isPreviewMode) 0.45f else 1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = !isPreviewMode, onClick = onOpenCanvasMenu)
-                    .padding(horizontal = 3.dp, vertical = 2.dp)
-                    .testTag("crop_canvas_button")
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = FrameScopeColors.SelectionBlueTint,
-                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = canvasAspectMode.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            ),
-                            color = FrameScopeColors.TextPrimary,
-                            maxLines = 1
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Select canvas ratio",
-                            tint = FrameScopeColors.SelectionBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = "Canvas Ratio",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = FrameScopeColors.SelectionBlue,
-                    maxLines = 1
-                )
-            }
-
-            DropdownMenu(
-                expanded = canvasMenuExpanded,
-                onDismissRequest = onDismissCanvasMenu,
-                containerColor = FrameScopeColors.CardSurface
-            ) {
-                CanvasAspectMode.entries.forEach { mode ->
-                    val isSelected = mode == canvasAspectMode
-                    val modeInfo = canvasRatioSupport[mode] ?: OptionSupportInfo(true)
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    color = if (isSelected) FrameScopeColors.SelectionBlue else FrameScopeColors.TextPrimary,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                )
-                                SupportStatusPill(
-                                    isSupported = modeInfo.isSupported,
-                                    compact = true
-                                )
-                            }
-                        },
-                        trailingIcon = if (isSelected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    tint = FrameScopeColors.SelectionBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        onClick = { onSelectCanvasMode(mode) },
-                        modifier = Modifier.testTag("canvas_ratio_${mode.name.lowercase()}")
-                    )
-                }
-            }
-        }
-
         ToolbarIconLabelAction(
             label = "Undo",
             icon = Icons.AutoMirrored.Rounded.Undo,
@@ -1263,15 +1070,6 @@ private fun CropWorkspaceTopToolbar(
             onClick = onRedo
         )
 
-        ToolbarIconLabelAction(
-            label = "Reset",
-            icon = Icons.Rounded.Refresh,
-            enabled = canReset,
-            active = false,
-            testTag = "crop_reset_button",
-            onClick = onReset
-        )
-
         Box(
             modifier = Modifier
                 .padding(horizontal = 2.dp)
@@ -1281,13 +1079,23 @@ private fun CropWorkspaceTopToolbar(
         )
 
         ToolbarIconLabelAction(
-            label = "Zoom",
-            icon = Icons.Rounded.ZoomIn,
+            label = "Opacity",
+            icon = Icons.Rounded.Contrast,
             enabled = true,
-            active = isZoomEnabled,
+            active = isOpacityOpen,
             activeColor = FrameScopeColors.SelectionBlue,
-            testTag = "crop_zoom_toggle_button",
-            onClick = onToggleZoom
+            testTag = "crop_opacity_button",
+            onClick = onToggleOpacity
+        )
+
+        ToolbarIconLabelAction(
+            label = "Info",
+            icon = Icons.Outlined.Info,
+            enabled = true,
+            active = isInfoOpen,
+            activeColor = FrameScopeColors.SelectionBlue,
+            testTag = "crop_info_button",
+            onClick = onToggleInfo
         )
     }
 }
