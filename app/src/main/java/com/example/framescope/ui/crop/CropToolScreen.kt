@@ -642,7 +642,7 @@ fun CropToolScreen(
                                 onVideoPositionChanged = viewModel::updateVideoPosition,
                                 onSeekHandled = viewModel::clearSeekRequest,
                                 onVideoPlaybackEnded = { viewModel.setVideoPlaying(false) },
-                                mainSegments = state.mainSegments,
+                                mainSegments = emptyList(),
                                 pipTracks = emptyList(),
                                 selectedTrackId = MAIN_TRACK_ID,
                                 currentTimelinePositionMs = state.currentVideoPositionMs,
@@ -978,31 +978,16 @@ fun CropToolScreen(
                         )
 
                         if (media.mediaType == CropMediaType.VIDEO) {
-                            CropTimelineBar(
-                                sourceDurationMs = media.durationMs,
-                                totalTimelineDurationMs = state.totalTimelineDurationMs,
+                            VideoTimelineSection(
+                                durationMs = media.durationMs,
                                 trimStartMs = state.trimStartMs,
                                 trimEndMs = state.trimEndMs,
                                 currentPositionMs = state.currentVideoPositionMs,
-                                mainSegments = state.mainSegments,
-                                mainThumbnails = state.mainThumbnails,
-                                selectedSegmentId = state.selectedSegmentId,
-                                timelineZoomDpPerSec = state.timelineZoomDpPerSec,
-                                onScrubStart = viewModel::beginTimelineScrub,
-                                onScrubTo = viewModel::scrubTimelineTo,
-                                onScrubEnd = viewModel::endTimelineScrub,
                                 onSeek = viewModel::seekVideo,
                                 onTrimRangeChanged = viewModel::updateTrimRange,
-                                onUpdateSegmentBounds = viewModel::updateSegmentBounds,
-                                onEndSegmentTrim = viewModel::endSegmentTrim,
-                                onTimelineZoomChanged = viewModel::setTimelineZoom,
-                                onSelectSegment = { segId -> viewModel.selectTrackAndSegment(MAIN_TRACK_ID, segId) },
-                                onSplitAtPlayhead = viewModel::splitSelectedTrackAtPlayhead,
-                                onDeleteSegment = { segId -> viewModel.deleteSegment(MAIN_TRACK_ID, segId) },
-                                onDeleteSelected = viewModel::deleteSelectedSegmentOrTrack,
-                                onMergeSegments = { leftId, rightId ->
-                                    viewModel.mergeAdjacentSegments(MAIN_TRACK_ID, leftId, rightId)
-                                }
+                                onScrubStart = viewModel::beginTimelineScrub,
+                                onScrubTo = viewModel::scrubTimelineTo,
+                                onScrubEnd = viewModel::endTimelineScrub
                             )
                         } else {
                             ImageFormatSection(

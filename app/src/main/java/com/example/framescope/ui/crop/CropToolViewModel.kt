@@ -411,6 +411,7 @@ class CropToolViewModel(
     private val redoStack = ArrayDeque<CropEditSnapshot>()
     private var pendingGestureStartSnapshot: CropEditSnapshot? = null
     private var mainThumbJob: Job? = null
+    private var persistProjectJob: Job? = null
 
     init {
         val caps = DeviceCapabilityEngine.probeCropCapabilities(appContext)
@@ -801,25 +802,7 @@ class CropToolViewModel(
 
                 val projectTitle = CropExportsRepository(appContext).formatClockDateTitle(System.currentTimeMillis())
 
-                val initialSegs = if (info.mediaType == CropMediaType.VIDEO && info.durationMs > 0L) {
-                    listOf(
-                        TimelineSegment(
-                            id = "main_seg_${UUID.randomUUID()}",
-                            sourceStartMs = 0L,
-                            sourceEndMs = info.durationMs
-                        )
-                    )
-                } else if (info.mediaType == CropMediaType.IMAGE) {
-                    listOf(
-                        TimelineSegment(
-                            id = "main_seg_${UUID.randomUUID()}",
-                            sourceStartMs = 0L,
-                            sourceEndMs = 5_000L
-                        )
-                    )
-                } else {
-                    emptyList()
-                }
+                val initialSegs = emptyList<TimelineSegment>()
 
                 recycleMediaThumbnails(_uiState.value)
 
@@ -857,7 +840,7 @@ class CropToolViewModel(
                         mainThumbnails = emptyList(),
                         pipTracks = emptyList(),
                         selectedTrackId = MAIN_TRACK_ID,
-                        selectedSegmentId = initialSegs.firstOrNull()?.id,
+                        selectedSegmentId = null,
                         isTimelineScrubbing = false,
                         timelineZoomDpPerSec = 38f,
                         bitrateMode = VideoBitrateMode.ORIGINAL_PRESERVATION,
@@ -870,8 +853,6 @@ class CropToolViewModel(
                         highlightedExportJobId = null
                     ).withDynamicSupport()
                 }
-
-                loadMainThumbnailsAsync(info)
 
                 val record = buildProjectRecordFromState(_uiState.value)
                 if (record != null) {
@@ -1014,25 +995,7 @@ class CropToolViewModel(
                     null
                 }
 
-                val openSegs = if (info.mediaType == CropMediaType.VIDEO && restoredTrimEnd > restoredTrimStart) {
-                    listOf(
-                        TimelineSegment(
-                            id = "main_seg_${UUID.randomUUID()}",
-                            sourceStartMs = restoredTrimStart,
-                            sourceEndMs = restoredTrimEnd
-                        )
-                    )
-                } else if (info.mediaType == CropMediaType.IMAGE) {
-                    listOf(
-                        TimelineSegment(
-                            id = "main_seg_${UUID.randomUUID()}",
-                            sourceStartMs = 0L,
-                            sourceEndMs = 5_000L
-                        )
-                    )
-                } else {
-                    emptyList()
-                }
+                val openSegs = emptyList<TimelineSegment>()
 
                 recycleMediaThumbnails(_uiState.value)
 
@@ -1065,7 +1028,7 @@ class CropToolViewModel(
                         videoVolume = 1f,
                         trimStartMs = restoredTrimStart,
                         trimEndMs = restoredTrimEnd,
-                        currentVideoPositionMs = 0L,
+                        currentVideoPositionMs = restoredTrimStart,
                         seekRequestMs = if (info.mediaType == CropMediaType.VIDEO && restoredTrimStart > 0L) {
                             restoredTrimStart
                         } else {
@@ -1075,7 +1038,7 @@ class CropToolViewModel(
                         mainThumbnails = emptyList(),
                         pipTracks = emptyList(),
                         selectedTrackId = MAIN_TRACK_ID,
-                        selectedSegmentId = openSegs.firstOrNull()?.id,
+                        selectedSegmentId = null,
                         isTimelineScrubbing = false,
                         timelineZoomDpPerSec = 38f,
                         bitrateMode = VideoBitrateMode.ORIGINAL_PRESERVATION,
@@ -1087,8 +1050,6 @@ class CropToolViewModel(
                         persistedExportedSignature = persistedSigIfValid
                     ).withHistoryFlags().withDynamicSupport()
                 }
-
-                loadMainThumbnailsAsync(info)
             }
         }
     }
@@ -1174,9 +1135,19 @@ class CropToolViewModel(
             val nextPlay = !state.isVideoPlaying
             val totalDur = state.totalTimelineDurationMs
             val curPos = state.currentVideoPositionMs
-            val resetPos = if (nextPlay && totalDur > 0L && curPos >= totalDur - 40L) 0L else curPos
-            val seekSource = if (nextPlay && info.mediaType == CropMediaType.VIDEO) {
-                timelineMsToMainSourceMs(state.mainSegments, resetPos, info.durationMs)
+            val trimStart = state.trimStartMs.coerceIn(0L, totalDur)
+            val trimEnd = if (state.trimEndMs > trimStart) state.trimEndMs.coerceAtMost(totalDur) else totalDur
+            val resetPos = if (nextPlay && info.mediaType == CropMediaType.VIDEO &&
+                (curPos < trimStart || (trimEnd > trimStart && curPos >= trimEnd - 40L))
+            ) {
+                trimStart
+            } else if (nextPlay && totalDur > 0L && curPos >= totalDur - 40L) {
+                0L
+            } else {
+                curPos
+            }
+            val seekSource = if (nextPlay && info.mediaType == CropMediaType.VIDEO && resetPos != curPos) {
+                resetPos
             } else {
                 null
             }
@@ -1322,29 +1293,12 @@ class CropToolViewModel(
         val minSpan = minOf(500L, duration)
         val clampedStart = startMs.coerceIn(0L, (duration - minSpan).coerceAtLeast(0L))
         val clampedEnd = endMs.coerceIn((clampedStart + minSpan).coerceAtMost(duration), duration)
-        val newSegments = if (info.mediaType == CropMediaType.VIDEO) {
-            listOf(
-                TimelineSegment(
-                    id = "main_seg_${UUID.randomUUID()}",
-                    sourceStartMs = clampedStart,
-                    sourceEndMs = clampedEnd
-                )
-            )
-        } else {
-            state.mainSegments
-        }
-        val seekSource = if (info.mediaType == CropMediaType.VIDEO) {
-            timelineMsToMainSourceMs(newSegments, state.currentVideoPositionMs, duration)
-        } else null
         _uiState.update { prev ->
-            val maxDur = (clampedEnd - clampedStart).coerceAtLeast(0L)
             prev.copy(
                 trimStartMs = clampedStart,
                 trimEndMs = clampedEnd,
-                mainSegments = newSegments,
-                selectedSegmentId = newSegments.firstOrNull()?.id ?: prev.selectedSegmentId,
-                currentVideoPositionMs = prev.currentVideoPositionMs.coerceIn(0L, maxDur),
-                seekRequestMs = seekSource ?: prev.seekRequestMs
+                mainSegments = emptyList(),
+                selectedSegmentId = null
             )
         }
         persistCurrentProjectAsync()
@@ -2353,7 +2307,9 @@ class CropToolViewModel(
 
     private fun persistCurrentProjectAsync() {
         val record = buildProjectRecordFromState(_uiState.value) ?: return
-        viewModelScope.launch {
+        persistProjectJob?.cancel()
+        persistProjectJob = viewModelScope.launch {
+            kotlinx.coroutines.delay(180L)
             projectsRepository.upsertProject(record)
             _uiState.update { s ->
                 val updated = s.recentProjects.toMutableList()

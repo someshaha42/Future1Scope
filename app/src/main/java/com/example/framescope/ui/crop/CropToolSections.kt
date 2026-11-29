@@ -1,6 +1,7 @@
 package com.example.framescope.ui.crop
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -57,7 +58,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -356,7 +359,10 @@ internal fun VideoTimelineSection(
     trimEndMs: Long,
     currentPositionMs: Long,
     onSeek: (Long, Boolean) -> Unit,
-    onTrimRangeChanged: (Long, Long) -> Unit
+    onTrimRangeChanged: (Long, Long) -> Unit,
+    onScrubStart: () -> Unit = {},
+    onScrubTo: (Long) -> Unit = { pos -> onSeek(pos, false) },
+    onScrubEnd: () -> Unit = {}
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     val safeStart = trimStartMs.coerceIn(0L, safeDuration)
@@ -366,9 +372,26 @@ internal fun VideoTimelineSection(
     val safePos = currentPositionMs.coerceIn(0L, safeDuration)
 
     val density = LocalDensity.current
-    val handleHitPx = with(density) { 22.dp.toPx() }
+    val handleHitPx = with(density) { 24.dp.toPx() }
     val trackPadPx = with(density) { 14.dp.toPx() }
-    val tapSlopPx = with(density) { 10.dp.toPx() }
+    val tapSlopPx = with(density) { 8.dp.toPx() }
+
+    val isDraggingState = remember { mutableStateOf(false) }
+    val localStartMsState = remember { mutableLongStateOf(safeStart) }
+    val localEndMsState = remember { mutableLongStateOf(safeEnd) }
+    val localPosMsState = remember { mutableLongStateOf(safePos) }
+
+    LaunchedEffect(safeStart, safeEnd, safePos) {
+        if (!isDraggingState.value) {
+            localStartMsState.longValue = safeStart
+            localEndMsState.longValue = safeEnd
+            localPosMsState.longValue = safePos
+        }
+    }
+
+    val displayStart = if (isDraggingState.value) localStartMsState.longValue.coerceIn(0L, safeDuration) else safeStart
+    val displayEnd = if (isDraggingState.value) localEndMsState.longValue.coerceIn(displayStart, safeDuration) else safeEnd
+    val displayPos = if (isDraggingState.value) localPosMsState.longValue.coerceIn(0L, safeDuration) else safePos
 
     val latestDuration by rememberUpdatedState(safeDuration)
     val latestStart by rememberUpdatedState(safeStart)
@@ -431,7 +454,7 @@ internal fun VideoTimelineSection(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Start ${formatTimelineMs(safeStart)}",
+                            text = "Start ${formatTimelineMs(displayStart)}",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = FontFamily.Default,
                                 fontFeatureSettings = "tnum",
@@ -450,7 +473,7 @@ internal fun VideoTimelineSection(
                 }
 
                 Text(
-                    text = formatTimelineMs(safePos),
+                    text = formatTimelineMs(displayPos),
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontFamily = FontFamily.Default,
                         fontFeatureSettings = "tnum",
@@ -474,7 +497,7 @@ internal fun VideoTimelineSection(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "End ${formatTimelineMs(safeEnd)}",
+                            text = "End ${formatTimelineMs(displayEnd)}",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = FontFamily.Default,
                                 fontFeatureSettings = "tnum",
@@ -519,9 +542,12 @@ internal fun VideoTimelineSection(
                             fun xToMs(x: Float): Long =
                                 (((x - trackLeft) / trackWidth).coerceIn(0f, 1f) * dur).roundToLong()
 
-                            val startX = msToX(latestStart)
-                            val endX = msToX(latestEnd)
-                            val playX = msToX(latestPos)
+                            val initStart = latestStart
+                            val initEnd = latestEnd
+                            val initPos = latestPos
+                            val startX = msToX(initStart)
+                            val endX = msToX(initEnd)
+                            val playX = msToX(initPos)
                             val downX = down.position.x
 
                             val dPlay = abs(downX - playX)
@@ -536,50 +562,111 @@ internal fun VideoTimelineSection(
                                 else -> TimelineDragTarget.TRACK_SCRUB
                             }
 
+                            isDraggingState.value = true
+                            localStartMsState.longValue = initStart
+                            localEndMsState.longValue = initEnd
+                            localPosMsState.longValue = initPos
+
                             var totalMoved = 0f
-                            var lastX = downX
+                            var scrubStarted = false
+                            var lastVmEmitUptime = 0L
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val primary = event.changes.firstOrNull() ?: break
-                                if (!primary.pressed) {
-                                    primary.consume()
-                                    if (target == TimelineDragTarget.TRACK_SCRUB && totalMoved <= tapSlopPx) {
-                                        val tappedMs = xToMs(primary.position.x)
-                                        onSeek(tappedMs, true)
+                            if (target == TimelineDragTarget.PLAYHEAD ||
+                                target == TimelineDragTarget.START_HANDLE ||
+                                target == TimelineDragTarget.END_HANDLE
+                            ) {
+                                scrubStarted = true
+                                onScrubStart()
+                            }
+
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val primary = event.changes.firstOrNull() ?: break
+                                    if (!primary.pressed) {
+                                        primary.consume()
+                                        if (target == TimelineDragTarget.TRACK_SCRUB && totalMoved <= tapSlopPx) {
+                                            val tappedMs = xToMs(primary.position.x)
+                                            localPosMsState.longValue = tappedMs
+                                            onSeek(tappedMs, true)
+                                        }
+                                        break
                                     }
-                                    break
-                                }
 
-                                val delta = primary.positionChange()
-                                if (delta != Offset.Zero) {
-                                    primary.consume()
-                                    totalMoved += abs(delta.x)
-                                    lastX = primary.position.x
-                                    val draggedMs = xToMs(lastX)
+                                    val delta = primary.positionChange()
+                                    if (delta != Offset.Zero) {
+                                        primary.consume()
+                                        totalMoved += abs(delta.x)
+                                        val draggedMs = xToMs(primary.position.x)
+                                        val now = SystemClock.uptimeMillis()
 
-                                    when (target) {
-                                        TimelineDragTarget.START_HANDLE -> {
-                                            val minSpan = minOf(500L, latestDuration)
-                                            val nextStart = draggedMs.coerceIn(0L, (latestEnd - minSpan).coerceAtLeast(0L))
-                                            onTrimRangeChanged(nextStart, latestEnd)
-                                            onSeek(nextStart, false)
-                                        }
-                                        TimelineDragTarget.END_HANDLE -> {
-                                            val minSpan = minOf(500L, latestDuration)
-                                            val nextEnd = draggedMs.coerceIn((latestStart + minSpan).coerceAtMost(latestDuration), latestDuration)
-                                            onTrimRangeChanged(latestStart, nextEnd)
-                                            onSeek(nextEnd, false)
-                                        }
-                                        TimelineDragTarget.PLAYHEAD,
-                                        TimelineDragTarget.TRACK_SCRUB -> {
-                                            if (totalMoved > tapSlopPx || target == TimelineDragTarget.PLAYHEAD) {
-                                                onSeek(draggedMs, false)
+                                        when (target) {
+                                            TimelineDragTarget.START_HANDLE -> {
+                                                val minSpan = minOf(500L, latestDuration)
+                                                val nextStart = draggedMs.coerceIn(0L, (initEnd - minSpan).coerceAtLeast(0L))
+                                                localStartMsState.longValue = nextStart
+                                                localEndMsState.longValue = initEnd
+                                                localPosMsState.longValue = nextStart
+                                                if (now - lastVmEmitUptime >= 24L) {
+                                                    lastVmEmitUptime = now
+                                                    onTrimRangeChanged(nextStart, initEnd)
+                                                    onScrubTo(nextStart)
+                                                }
                                             }
+                                            TimelineDragTarget.END_HANDLE -> {
+                                                val minSpan = minOf(500L, latestDuration)
+                                                val nextEnd = draggedMs.coerceIn((initStart + minSpan).coerceAtMost(latestDuration), latestDuration)
+                                                localStartMsState.longValue = initStart
+                                                localEndMsState.longValue = nextEnd
+                                                localPosMsState.longValue = nextEnd
+                                                if (now - lastVmEmitUptime >= 24L) {
+                                                    lastVmEmitUptime = now
+                                                    onTrimRangeChanged(initStart, nextEnd)
+                                                    onScrubTo(nextEnd)
+                                                }
+                                            }
+                                            TimelineDragTarget.PLAYHEAD,
+                                            TimelineDragTarget.TRACK_SCRUB -> {
+                                                if (!scrubStarted && totalMoved > tapSlopPx * 0.45f) {
+                                                    scrubStarted = true
+                                                    onScrubStart()
+                                                }
+                                                if (scrubStarted) {
+                                                    localPosMsState.longValue = draggedMs
+                                                    if (now - lastVmEmitUptime >= 24L) {
+                                                        lastVmEmitUptime = now
+                                                        onScrubTo(draggedMs)
+                                                    }
+                                                }
+                                            }
+                                            TimelineDragTarget.NONE -> Unit
                                         }
-                                        TimelineDragTarget.NONE -> Unit
                                     }
                                 }
+                            } finally {
+                                when (target) {
+                                    TimelineDragTarget.START_HANDLE -> {
+                                        val finalStart = localStartMsState.longValue
+                                        onTrimRangeChanged(finalStart, initEnd)
+                                        onScrubTo(finalStart)
+                                        onScrubEnd()
+                                    }
+                                    TimelineDragTarget.END_HANDLE -> {
+                                        val finalEnd = localEndMsState.longValue
+                                        onTrimRangeChanged(initStart, finalEnd)
+                                        onScrubTo(finalEnd)
+                                        onScrubEnd()
+                                    }
+                                    TimelineDragTarget.PLAYHEAD,
+                                    TimelineDragTarget.TRACK_SCRUB -> {
+                                        if (scrubStarted) {
+                                            onScrubTo(localPosMsState.longValue)
+                                            onScrubEnd()
+                                        }
+                                    }
+                                    TimelineDragTarget.NONE -> Unit
+                                }
+                                isDraggingState.value = false
                             }
                         }
                     }
@@ -591,9 +678,13 @@ internal fun VideoTimelineSection(
                 val trackHeight = 14.dp.toPx()
                 val trackTop = centerY - trackHeight / 2f
 
-                val startFrac = (safeStart.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-                val endFrac = (safeEnd.toFloat() / safeDuration.toFloat()).coerceIn(startFrac, 1f)
-                val posFrac = (safePos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val activeStart = if (isDraggingState.value) localStartMsState.longValue.coerceIn(0L, safeDuration) else safeStart
+                val activeEnd = if (isDraggingState.value) localEndMsState.longValue.coerceIn(activeStart, safeDuration) else safeEnd
+                val activePos = if (isDraggingState.value) localPosMsState.longValue.coerceIn(0L, safeDuration) else safePos
+
+                val startFrac = (activeStart.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+                val endFrac = (activeEnd.toFloat() / safeDuration.toFloat()).coerceIn(startFrac, 1f)
+                val posFrac = (activePos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
 
                 val startX = trackLeft + startFrac * trackWidth
                 val endX = trackLeft + endFrac * trackWidth
