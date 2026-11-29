@@ -4,9 +4,9 @@ ce0525f5d7c3ebd4570f49e381b22032f3aad166e95957586713fe1788756a6d  app/src/main/j
 f08a66f98ba1e7f8c11a505e210d0e95c488e626d4c935862152e3986e04c423  app/src/main/java/com/example/framescope/ui/MainTabsScreen.kt
 0792c3d50206daeed1f010de39fa3d1737d52eda07004cd530507059b29a1ed5  app/src/main/java/com/example/framescope/ui/RecordedVideosScreen.kt
 e9699b27260a7d98fca3ab377f5db55d7a8a9e1f027a5ca8639e80455a051dd6  app/src/main/java/com/example/framescope/ui/ToolsScreen.kt
-be9fbfea7cb9ac25a7ff6b2637fe28fe5e5b1786415f2178d3bbc8005aeb788b  app/src/main/java/com/example/framescope/ui/VideoPlayerScreen.kt
+a41ec6fd1e481844dd325dd9d30235945cf05379d1f029ac9bebe77763c9fbe0  app/src/main/java/com/example/framescope/ui/VideoPlayerScreen.kt
 da396a6a1aa67d6f9b333a560d3b84fe449775ed15811eff8dd62dc60683e3bb  app/src/main/java/com/example/framescope/ui/components/NeumorphicGlass.kt
-751575213472eadf259fce60775aaf3ca9fd3e29fb719c659f5afdcd5fd3648c  app/src/main/java/com/example/framescope/ui/components/OptionCards.kt
+38ae822cf9204f8bcdd2cc59c0731eca567944f8ea938e89ea841d3558a91776  app/src/main/java/com/example/framescope/ui/components/OptionCards.kt
 b101b0610e696846d3d40ff873ce85f886a7fc54dba6af2b40838dcabb7d7670  app/src/main/java/com/example/framescope/ui/crop/CropTimelineBar.kt
 164b56da4c615c64036d9cc6364e2899e7c79c0d6871261ee6125f8386478104  app/src/main/java/com/example/framescope/ui/crop/CropToolScreen.kt
 807c346bb9a96d9b95a4c7ad2697117cd948d6a03a6a9f861da9fc85e222de97  app/src/main/java/com/example/framescope/ui/crop/CropToolSections.kt

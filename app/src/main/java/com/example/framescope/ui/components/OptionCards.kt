@@ -3,6 +3,9 @@ package com.example.framescope.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -12,6 +15,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -411,10 +418,10 @@ fun SelectableOptionCard(
 }
 
 /**
- * Floating pure-text read-only info overlay container:
- * - Renders bold floating text directly over the screen with no box background, border, icons, or dividers.
- * - Taps pass straight through to any underlying buttons (including the toggle icon itself).
- * - Vertical drag gestures starting inside the floating text bounds scroll smoothly without clicking underneath.
+ * Floating info overlay container:
+ * - Applies hardware-accelerated Gaussian blur and dimmed scrim to the background screen.
+ * - Displays the info content inside a sleek frosted glass card with crisp contrast.
+ * - Dismisses when tapping outside the card on the empty space / background scrim.
  */
 @Composable
 fun FloatingPassThroughInfoContainer(
@@ -428,208 +435,78 @@ fun FloatingPassThroughInfoContainer(
     infoContent: @Composable ColumnScope.() -> Unit,
     screenContent: @Composable BoxScope.() -> Unit
 ) {
-    val density = LocalDensity.current
-    val coroutineScope = rememberCoroutineScope()
-    val latestVisible by rememberUpdatedState(visible)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
 
-    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var overlayCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    var scrollOffsetPx by remember { mutableFloatStateOf(0f) }
-    var maxScrollPx by remember { mutableFloatStateOf(0f) }
-    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
-    var contentHeightPx by remember { mutableFloatStateOf(0f) }
-    var flingJob by remember { mutableStateOf<Job?>(null) }
-
-    LaunchedEffect(visible) {
-        if (!visible) {
-            flingJob?.cancel()
-            scrollOffsetPx = 0f
-            overlayCoords = null
-        }
-    }
+    val bgBlurRadius by animateDpAsState(
+        targetValue = if (visible) 22.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "info_bg_blur"
+    )
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .onGloballyPositioned { containerCoords = it }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    if (!latestVisible) return@awaitEachGesture
-
-                    val oCoords = overlayCoords
-                    val cCoords = containerCoords
-                    if (oCoords == null || cCoords == null || !oCoords.isAttached || !cCoords.isAttached) {
-                        return@awaitEachGesture
-                    }
-                    val topLeft = cCoords.localPositionOf(oCoords, Offset.Zero)
-                    val overlayRect = Rect(
-                        offset = topLeft,
-                        size = Size(oCoords.size.width.toFloat(), oCoords.size.height.toFloat())
-                    )
-                    val touchSlop = viewConfiguration.touchSlop
-                    if (!overlayRect.contains(down.position)) {
-                        var totalMoved = 0f
-                        while (true) {
-                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                                ?: event.changes.firstOrNull()
-                                ?: break
-                            if (!change.pressed) {
-                                if (totalMoved <= touchSlop) {
-                                    change.consume()
-                                    latestOnDismiss()
-                                }
-                                break
-                            }
-                            totalMoved += change.positionChange().getDistance()
-                        }
-                        return@awaitEachGesture
-                    }
-
-                    // Do NOT consume down: taps inside text pass cleanly to underlying buttons.
-                    var totalDx = 0f
-                    var totalDy = 0f
-                    var isDraggingOverlay = false
-                    val velocityTracker = VelocityTracker()
-                    velocityTracker.addPosition(down.uptimeMillis, down.position)
-
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                            ?: event.changes.firstOrNull()
-                            ?: break
-
-                        if (!change.pressed) {
-                            if (isDraggingOverlay) {
-                                change.consume()
-                                val velY = velocityTracker.calculateVelocity().y
-                                val currentMax = maxScrollPx
-                                if (abs(velY) > 140f && currentMax > 0f) {
-                                    flingJob?.cancel()
-                                    val startVal = scrollOffsetPx.coerceIn(0f, currentMax)
-                                    flingJob = coroutineScope.launch {
-                                        val anim = Animatable(startVal).apply {
-                                            updateBounds(0f, currentMax)
-                                        }
-                                        val decay = splineBasedDecay<Float>(density)
-                                        anim.animateDecay(-velY, decay) {
-                                            scrollOffsetPx = value.coerceIn(0f, currentMax)
-                                        }
-                                    }
-                                }
-                            }
-                            break
-                        }
-
-                        val delta = change.positionChange()
-                        if (delta != Offset.Zero) {
-                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                            totalDx += delta.x
-                            totalDy += delta.y
-                            if (!isDraggingOverlay &&
-                                abs(totalDy) > touchSlop &&
-                                abs(totalDy) > abs(totalDx) &&
-                                maxScrollPx > 0f
-                            ) {
-                                isDraggingOverlay = true
-                                flingJob?.cancel()
-                            }
-                            if (isDraggingOverlay) {
-                                change.consume()
-                                scrollOffsetPx = (scrollOffsetPx - delta.y).coerceIn(0f, maxScrollPx)
-                            }
-                        }
-                    }
-                }
-            }
+        modifier = modifier.fillMaxSize()
     ) {
-        screenContent()
+        // Screen Content with Gaussian Blur when Info overlay is open
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (bgBlurRadius > 0.dp) Modifier.blur(bgBlurRadius) else Modifier)
+        ) {
+            screenContent()
+        }
 
+        // Fullscreen dark translucent scrim that covers blurred background and dismisses when tapped outside
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn() + scaleIn(initialScale = 0.97f),
-            exit = fadeOut() + scaleOut(targetScale = 0.97f),
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(200))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = latestOnDismiss
+                    )
+            )
+        }
+
+        // Frosted Info Overlay Card
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)),
+            exit = fadeOut(tween(200)) + scaleOut(targetScale = 0.95f, animationSpec = tween(200)),
             modifier = Modifier
                 .align(overlayAlignment)
                 .padding(overlayPadding)
         ) {
-            val containerH = containerCoords?.size?.height ?: 0
-            val maxOverlayHeightDp = if (containerH > 0) {
-                with(density) { (containerH * maxOverlayHeightFraction).toDp().coerceIn(200.dp, 580.dp) }
-            } else {
-                460.dp
-            }
-
-            // Pure bold text layer: zero backgrounds, borders, icons, or pointer modifiers.
-            Box(
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = FrameScopeColors.CardSurface.copy(alpha = 0.92f),
+                border = BorderStroke(1.2.dp, FrameScopeColors.BorderSubtle),
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = maxOverlayHeightDp)
-                    .onGloballyPositioned { overlayCoords = it }
                     .testTag(overlayTestTag)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {} // Intercept taps on the card so clicking inside does not dismiss
+                    )
             ) {
-                Layout(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = if (maxScrollPx > 1f) 8.dp else 0.dp)
-                        .clipToBounds(),
-                    content = {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            content = infoContent
-                        )
-                    }
-                ) { measurables, constraints ->
-                    val childMaxW = constraints.maxWidth
-                    val placeable = measurables.first().measure(
-                        Constraints(
-                            minWidth = childMaxW,
-                            maxWidth = childMaxW,
-                            minHeight = 0,
-                            maxHeight = Constraints.Infinity
-                        )
-                    )
-                    val viewportH = if (constraints.hasBoundedHeight) {
-                        placeable.height.coerceAtMost(constraints.maxHeight)
-                    } else {
-                        placeable.height
-                    }
-                    val nextMaxScroll = (placeable.height - viewportH).coerceAtLeast(0).toFloat()
-                    if (maxScrollPx != nextMaxScroll) {
-                        maxScrollPx = nextMaxScroll
-                    }
-                    if (viewportHeightPx != viewportH.toFloat()) {
-                        viewportHeightPx = viewportH.toFloat()
-                    }
-                    if (contentHeightPx != placeable.height.toFloat()) {
-                        contentHeightPx = placeable.height.toFloat()
-                    }
-                    if (scrollOffsetPx > nextMaxScroll) {
-                        scrollOffsetPx = nextMaxScroll
-                    }
-                    val drawOffsetY = -scrollOffsetPx.roundToInt().coerceIn(0, nextMaxScroll.roundToInt())
-                    layout(childMaxW, viewportH) {
-                        placeable.placeRelative(0, drawOffsetY)
-                    }
-                }
-
-                if (maxScrollPx > 1f && viewportHeightPx > 0f && contentHeightPx > viewportHeightPx) {
-                    val trackH = viewportHeightPx
-                    val thumbH = ((viewportHeightPx / contentHeightPx) * trackH).coerceIn(24f, trackH * 0.7f)
-                    val scrollFrac = (scrollOffsetPx / maxScrollPx).coerceIn(0f, 1f)
-                    val thumbOffsetY = ((trackH - thumbH) * scrollFrac).roundToInt()
-
-                    Box(
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                ) {
+                    Column(
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset { IntOffset(0, thumbOffsetY) }
-                            .width(3.dp)
-                            .height(with(density) { thumbH.toDp() })
-                            .clip(RoundedCornerShape(50))
-                            .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.65f))
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        content = infoContent
                     )
                 }
             }
