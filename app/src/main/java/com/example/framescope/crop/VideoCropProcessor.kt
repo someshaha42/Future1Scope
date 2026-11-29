@@ -20,6 +20,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.provider.MediaStore
 import android.view.Surface
 import android.graphics.SurfaceTexture
@@ -32,27 +33,34 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object VideoCropProcessor {
 
     private const val MIN_SAFE_ENCODER_BITRATE_BPS = 250_000
-    private const val CODEC_WAIT_US = 1_000L
     private const val PROGRESS_UPDATE_INTERVAL_MS = 100L
     private const val DEFAULT_ENCODER_FRAME_RATE = 30
-    private const val TURBO_OPERATING_RATE = Short.MAX_VALUE.toInt()
     private const val UNIFORM_KEY_FRAME_INTERVAL_SEC = 2
+    private const val CONDITION_WAIT_MS = 150L
+    private const val MAX_LOW_RES_SW_PIXELS = 360 * 360
 
     private val cachedCodecInfos: Array<MediaCodecInfo> by lazy {
         MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
     }
+
+    // Session cache of verified operating-rate/profile choices per codec so repeated exports start in 1 attempt
+    private val verifiedDecoderRateCache = ConcurrentHashMap<String, Int>()
+    private val verifiedEncoderAttemptCache = ConcurrentHashMap<String, Int>()
 
     private data class SelectedVideoEncoder(
         val codecName: String?,
@@ -64,7 +72,22 @@ object VideoCropProcessor {
         val frameRate: Int,
         val bitrateBps: Int,
         val bitrateMode: Int?,
-        val fastestComplexity: Int?
+        val fastestComplexity: Int?,
+        val preferredOperatingRate: Int?
+    )
+
+    private data class DecodedFrameSlot(
+        val index: Int,
+        val ptsUs: Long,
+        val doRender: Boolean,
+        val isEos: Boolean
+    )
+
+    private data class DecoderCandidate(
+        val codecName: String,
+        val overrideMime: String?,
+        val preferredOperatingRate: Int?,
+        val isHardware: Boolean
     )
 
     suspend fun exportCroppedVideo(
@@ -91,16 +114,18 @@ object VideoCropProcessor {
         var decoderSurface: Surface? = null
         var encoderInputSurface: Surface? = null
         var frameThread: HandlerThread? = null
+        var decoderCallbackThread: HandlerThread? = null
+        var encoderCallbackThread: HandlerThread? = null
         var glContext: EglCropSurface? = null
 
         var muxerStarted = false
         val originalThreadPriority = runCatching {
-            android.os.Process.getThreadPriority(android.os.Process.myTid())
+            Process.getThreadPriority(Process.myTid())
         }.getOrNull()
 
         try {
             runCatching {
-                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY)
             }
             onProgress(0.02f, "Preparing encoder…")
 
@@ -174,10 +199,12 @@ object VideoCropProcessor {
                 .coerceAtLeast(1L)
             val keyFrameIntervalSec = UNIFORM_KEY_FRAME_INTERVAL_SEC
 
-            val rawOutW = ((cropRect.widthFraction * media.displayWidth).roundToInt() and 1.inv())
-                .coerceIn(16, media.displayWidth)
-            val rawOutH = ((cropRect.heightFraction * media.displayHeight).roundToInt() and 1.inv())
-                .coerceIn(16, media.displayHeight)
+            val expectedCropW = ((cropRect.widthFraction * media.displayWidth).roundToInt())
+                .coerceIn(1, media.displayWidth)
+            val expectedCropH = ((cropRect.heightFraction * media.displayHeight).roundToInt())
+                .coerceIn(1, media.displayHeight)
+            val rawOutW = (expectedCropW and 1.inv()).coerceIn(16, media.displayWidth)
+            val rawOutH = (expectedCropH and 1.inv()).coerceIn(16, media.displayHeight)
 
             val sourceFps = if (media.fps > 0) media.fps else DEFAULT_ENCODER_FRAME_RATE
             val encoderCandidates = resolveVideoEncoderCandidates(
@@ -196,9 +223,200 @@ object VideoCropProcessor {
                 )
             }
 
+            // Shared coordination state for async encoder, async decoder, GL render loop, and parallel audio muxer
+            val stopRequested = AtomicBoolean(false)
+            val asyncError = AtomicReference<Throwable?>(null)
+            val encoderFinished = AtomicBoolean(false)
+            val muxerReady = AtomicBoolean(false)
+            val audioWaitingOnVideoPts = AtomicBoolean(false)
+            val lastVideoPtsUs = AtomicLong(-1L)
+            val muxerLock = Any()
+
+            val pipelineLock = ReentrantLock()
+            val decodedQueueCondition = pipelineLock.newCondition()
+            val muxerReadyCondition = pipelineLock.newCondition()
+            val videoPtsCondition = pipelineLock.newCondition()
+            val encoderDoneCondition = pipelineLock.newCondition()
+            val decodedQueue = ArrayDeque<DecodedFrameSlot>(16)
+
+            fun signalAllWaiters() {
+                pipelineLock.withLock {
+                    decodedQueueCondition.signalAll()
+                    muxerReadyCondition.signalAll()
+                    videoPtsCondition.signalAll()
+                    encoderDoneCondition.signalAll()
+                }
+                glContext?.notifyStop()
+            }
+
+            val compatibleAudioFormat = audioInputFormat?.takeIf {
+                isAudioCompatibleWithContainer(
+                    it.getString(MediaFormat.KEY_MIME),
+                    targetContainer
+                )
+            }
+
+            // Pre-open parallel audio extractor before starting codecs so muxer tracks & audio seek are ready
+            var parallelAudioReady = false
+            if (compatibleAudioFormat != null && audioTrackIndex >= 0) {
+                val extraExtractor = MediaExtractor()
+                val opened = runCatching {
+                    audioPfd = openExtractorDataSource(context, media.uri, extraExtractor)
+                    extraExtractor.selectTrack(audioTrackIndex)
+                    if (trimStartUs > 0L) {
+                        extraExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    }
+                }.isSuccess
+                if (opened) {
+                    audioExtractor = extraExtractor
+                    parallelAudioReady = true
+                } else {
+                    runCatching { extraExtractor.release() }
+                    runCatching { audioPfd?.close() }
+                    audioPfd = null
+                }
+            }
+
+            val videoWeight = if (compatibleAudioFormat != null && !parallelAudioReady) 0.88f else 0.92f
+            var lastProgressMs = 0L
+            val progressLock = Any()
+            var highestReportedProgress = 0.05f
+            fun reportMonotonicProgress(progress: Float, text: String) {
+                val clamped = synchronized(progressLock) {
+                    val next = progress.coerceIn(highestReportedProgress, 0.99f)
+                    highestReportedProgress = next
+                    next
+                }
+                onProgress(clamped, text)
+            }
+
+            var muxerVideoTrack = -1
+            var muxerAudioTrack = -1
+
+            encoderCallbackThread = HandlerThread(
+                "CropEncoderCallback",
+                Process.THREAD_PRIORITY_DISPLAY
+            ).apply { start() }
+            val encoderHandler = Handler(encoderCallbackThread.looper)
+
+            val encoderCallback = object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+
+                override fun onOutputFormatChanged(codec: MediaCodec, encOutFormat: MediaFormat) {
+                    if (stopRequested.get()) return
+                    try {
+                        val activeMuxer = muxer ?: error("Muxer not initialized before encoder output format.")
+                        synchronized(muxerLock) {
+                            check(!muxerStarted) { "Encoder format changed after muxer started." }
+                            muxerVideoTrack = activeMuxer.addTrack(encOutFormat)
+                            if (compatibleAudioFormat != null) {
+                                muxerAudioTrack = activeMuxer.addTrack(compatibleAudioFormat)
+                            }
+                            activeMuxer.start()
+                            muxerStarted = true
+                            muxerReady.set(true)
+                        }
+                        pipelineLock.withLock {
+                            muxerReadyCondition.signalAll()
+                        }
+                    } catch (t: Throwable) {
+                        if (!stopRequested.get()) {
+                            asyncError.compareAndSet(null, t)
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                        }
+                    }
+                }
+
+                override fun onOutputBufferAvailable(
+                    codec: MediaCodec,
+                    index: Int,
+                    encInfo: MediaCodec.BufferInfo
+                ) {
+                    if (stopRequested.get()) {
+                        runCatching { codec.releaseOutputBuffer(index, false) }
+                        return
+                    }
+                    try {
+                        val activeMuxer = muxer
+                        val isCodecConfig = (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+
+                        if (activeMuxer != null &&
+                            !isCodecConfig &&
+                            encInfo.size > 0 &&
+                            muxerReady.get() &&
+                            muxerVideoTrack >= 0
+                        ) {
+                            val encodedBuf = codec.getOutputBuffer(index)
+                            if (encodedBuf != null) {
+                                val prevVideoPts = lastVideoPtsUs.get()
+                                val pts = if (encInfo.presentationTimeUs <= prevVideoPts) {
+                                    prevVideoPts + 1L
+                                } else {
+                                    encInfo.presentationTimeUs
+                                }
+                                lastVideoPtsUs.set(pts)
+                                encInfo.presentationTimeUs = pts
+
+                                encodedBuf.position(encInfo.offset)
+                                encodedBuf.limit(encInfo.offset + encInfo.size)
+                                synchronized(muxerLock) {
+                                    if (muxerStarted) {
+                                        activeMuxer.writeSampleData(muxerVideoTrack, encodedBuf, encInfo)
+                                    }
+                                }
+
+                                if (audioWaitingOnVideoPts.get()) {
+                                    pipelineLock.withLock {
+                                        videoPtsCondition.signalAll()
+                                    }
+                                }
+
+                                val nowMs = System.currentTimeMillis()
+                                if (isEos || nowMs - lastProgressMs >= PROGRESS_UPDATE_INTERVAL_MS) {
+                                    lastProgressMs = nowMs
+                                    val ratio = (pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
+                                    reportMonotonicProgress(0.05f + ratio * videoWeight, "Cropping video frames…")
+                                }
+                            }
+                        }
+
+                        codec.releaseOutputBuffer(index, false)
+
+                        if (isEos) {
+                            encoderFinished.set(true)
+                            pipelineLock.withLock {
+                                encoderDoneCondition.signalAll()
+                                muxerReadyCondition.signalAll()
+                                videoPtsCondition.signalAll()
+                            }
+                        }
+                    } catch (_: IllegalStateException) {
+                        // Codec stopped/released during shutdown or cancellation
+                    } catch (t: Throwable) {
+                        if (!stopRequested.get()) {
+                            asyncError.compareAndSet(null, t)
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                        }
+                    }
+                }
+
+                override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                    if (!stopRequested.get()) {
+                        asyncError.compareAndSet(null, e)
+                        stopRequested.set(true)
+                        signalAllWaiters()
+                    }
+                }
+            }
+
             var effectiveContainer: VideoContainerFormat? = null
             var activeEncoder: MediaCodec? = null
             var activeInputSurface: Surface? = null
+            var activeEncoderSpec: SelectedVideoEncoder? = null
+
             for ((candidateContainer, candidateSpec) in encoderCandidates) {
                 var probeEncoder: MediaCodec? = null
                 var probeSurface: Surface? = null
@@ -214,7 +432,9 @@ object VideoCropProcessor {
                         iFrameIntervalSec = keyFrameIntervalSec,
                         colorStandard = media.colorStandard,
                         colorRange = media.colorRange,
-                        colorTransfer = media.colorTransfer
+                        colorTransfer = media.colorTransfer,
+                        callback = encoderCallback,
+                        callbackHandler = encoderHandler
                     )
                     probeSurface = probeEncoder!!.createInputSurface()
                     probeEncoder!!.start()
@@ -223,6 +443,7 @@ object VideoCropProcessor {
                     activeEncoder = probeEncoder
                     activeInputSurface = probeSurface
                     effectiveContainer = candidateContainer
+                    activeEncoderSpec = candidateSpec
                     break
                 } else {
                     runCatching { probeSurface?.release() }
@@ -234,232 +455,216 @@ object VideoCropProcessor {
             val finalContainer = effectiveContainer
             encoder = activeEncoder
             encoderInputSurface = activeInputSurface
-            if (encoder == null || encoderInputSurface == null || finalContainer == null) {
+            if (encoder == null || encoderInputSurface == null || finalContainer == null || activeEncoderSpec == null) {
                 return@withContext CropExportState.Error(
                     "All hardware and software video encoders rejected the export format."
                 )
             }
 
             outFile = CropExportsRepository(context).createVideoExportFile(finalContainer.extension)
+            muxer = MediaMuxer(outFile.absolutePath, finalContainer.muxerOutputFormat)
+
+            val isExactUnscaledCrop = abs(activeEncoderSpec.width - expectedCropW) <= 1 &&
+                abs(activeEncoderSpec.height - expectedCropH) <= 1
 
             glContext = EglCropSurface(
                 encoderSurface = encoderInputSurface,
                 cropRect = cropRect,
-                rotationDegrees = media.rotationDegrees
+                rotationDegrees = media.rotationDegrees,
+                outputWidth = activeEncoderSpec.width,
+                outputHeight = activeEncoderSpec.height,
+                useNearestFiltering = isExactUnscaledCrop
             )
             glContext.makeCurrent()
 
             frameThread = HandlerThread(
                 "CropDecoderFrameThread",
-                android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+                Process.THREAD_PRIORITY_DISPLAY
             ).apply { start() }
             val frameHandler = Handler(frameThread.looper)
 
-            surfaceTexture = glContext.createSurfaceTexture(frameHandler)
+            surfaceTexture = glContext.createSurfaceTexture(frameHandler).apply {
+                if (media.rawWidth > 0 && media.rawHeight > 0) {
+                    setDefaultBufferSize(media.rawWidth, media.rawHeight)
+                }
+            }
             decoderSurface = Surface(surfaceTexture)
 
-            val inputMime = videoInputFormat.getString(MediaFormat.KEY_MIME)
-                ?: return@withContext CropExportState.Error("Missing source video MIME type.")
-            val decoderCandidates = resolveCandidateDecoders(inputMime)
-            var activeDecoder: MediaCodec? = null
-            for ((codecName, overrideMime) in decoderCandidates) {
-                activeDecoder = tryConfigureAndStartDecoder(
-                    codecName = codecName,
-                    sourceFormat = videoInputFormat,
-                    overrideMime = overrideMime,
-                    decoderSurface = decoderSurface
-                )
-                if (activeDecoder != null) break
-            }
-            if (activeDecoder == null) {
-                activeDecoder = tryConfigureAndStartDecoder(
-                    codecName = null,
-                    sourceFormat = videoInputFormat,
-                    overrideMime = null,
-                    decoderSurface = decoderSurface
-                )
-            }
-            decoder = activeDecoder ?: return@withContext CropExportState.Error(
-                "No compatible video decoder could start for $inputMime."
-            )
-
-            muxer = MediaMuxer(outFile.absolutePath, finalContainer.muxerOutputFormat)
-
-            val compatibleAudioFormat = audioInputFormat?.takeIf {
-                isAudioCompatibleWithContainer(
-                    it.getString(MediaFormat.KEY_MIME),
-                    finalContainer
-                )
-            }
-
+            // Position videoExtractor at trimStart BEFORE starting async decoder callbacks
             videoExtractor.selectTrack(videoTrackIndex)
-
             if (trimStartUs > 0L) {
                 videoExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
-            var muxerVideoTrack = -1
-            var muxerAudioTrack = -1
-            val lastVideoPtsUs = AtomicLong(-1L)
+            val inputMime = videoInputFormat.getString(MediaFormat.KEY_MIME)
+                ?: return@withContext CropExportState.Error("Missing source video MIME type.")
+            val decoderCandidates = resolveCandidateDecoders(
+                mimeType = inputMime,
+                srcWidth = media.rawWidth,
+                srcHeight = media.rawHeight,
+                srcFps = sourceFps
+            )
 
-            val stopRequested = AtomicBoolean(false)
-            val asyncError = AtomicReference<Throwable?>(null)
-            val encoderFinished = AtomicBoolean(false)
-            val muxerReady = AtomicBoolean(false)
-            val muxerLock = Any()
+            decoderCallbackThread = HandlerThread(
+                "CropDecoderCallback",
+                Process.THREAD_PRIORITY_DISPLAY
+            ).apply { start() }
+            val decoderHandler = Handler(decoderCallbackThread.looper)
 
-            // Open a dedicated parallel audio extractor so audio chunks are interleaved in real-time
-            // during video encoding (eliminates scanning multi-GB 2h files a second time!)
-            var parallelAudioReady = false
-            if (compatibleAudioFormat != null && audioTrackIndex >= 0) {
-                val extraExtractor = MediaExtractor()
-                val opened = runCatching {
-                    audioPfd = openExtractorDataSource(context, media.uri, extraExtractor)
-                    extraExtractor.selectTrack(audioTrackIndex)
-                    extraExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                }.isSuccess
-                if (opened) {
-                    audioExtractor = extraExtractor
-                    parallelAudioReady = true
-                } else {
-                    runCatching { extraExtractor.release() }
-                    runCatching { audioPfd?.close() }
-                    audioPfd = null
-                }
-            }
-
-            onProgress(0.05f, "Cropping video frames…")
-
-            // Stage 1: Dedicated decoder input feeder keeps hardware decoder input queue saturated
-            val feederThread = Thread({
-                var inputDone = false
-                var pastTrimCount = 0
-                try {
-                    while (!stopRequested.get() && !inputDone) {
-                        val inIndex = decoder.dequeueInputBuffer(CODEC_WAIT_US)
-                        if (inIndex < 0) continue
-
-                        val inBuf = decoder.getInputBuffer(inIndex) ?: continue
+            val inputDone = AtomicBoolean(false)
+            var extractorExhausted = false
+            var pastTrimCount = 0
+            val decoderCallback = object : MediaCodec.Callback() {
+                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+                    if (stopRequested.get() || inputDone.get()) return
+                    try {
+                        if (extractorExhausted) {
+                            codec.queueInputBuffer(
+                                index,
+                                0,
+                                0,
+                                0L,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputDone.set(true)
+                            return
+                        }
+                        val inBuf = codec.getInputBuffer(index) ?: return
                         val sampleSize = videoExtractor.readSampleData(inBuf, 0)
                         val samplePtsUs = videoExtractor.sampleTime.coerceAtLeast(0L)
-                        val pastTrimLimit = trimEndUs < Long.MAX_VALUE && samplePtsUs > trimEndUs + 250_000L
+                        val pastTrimLimit = trimEndUs < Long.MAX_VALUE && samplePtsUs > trimEndUs + 150_000L
                         if (pastTrimLimit) {
                             pastTrimCount++
                         } else {
                             pastTrimCount = 0
                         }
 
-                        if (sampleSize < 0 || pastTrimCount >= 4) {
-                            decoder.queueInputBuffer(
-                                inIndex,
+                        if (sampleSize < 0 || pastTrimCount >= 3) {
+                            codec.queueInputBuffer(
+                                index,
                                 0,
                                 0,
                                 0L,
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
-                            inputDone = true
+                            inputDone.set(true)
                         } else {
-                            decoder.queueInputBuffer(
-                                inIndex,
+                            codec.queueInputBuffer(
+                                index,
                                 0,
                                 sampleSize,
                                 samplePtsUs,
                                 0
                             )
-                            videoExtractor.advance()
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (!stopRequested.get()) {
-                        asyncError.compareAndSet(null, t)
-                        stopRequested.set(true)
-                    }
-                }
-            }, "CropDecoderFeeder").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
-            }
-
-            // Stage 3: Dedicated encoder output drainer
-            val drainerThread = Thread({
-                val encInfo = MediaCodec.BufferInfo()
-                val videoWeight = if (compatibleAudioFormat != null && !parallelAudioReady) 0.88f else 0.92f
-                var lastProgressMs = 0L
-                try {
-                    while (!stopRequested.get() && !encoderFinished.get()) {
-                        val encIndex = encoder.dequeueOutputBuffer(encInfo, CODEC_WAIT_US)
-                        when {
-                            encIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
-                            encIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                                synchronized(muxerLock) {
-                                    check(!muxerStarted) { "Encoder format changed after muxer started." }
-                                    val encOutFormat = encoder.outputFormat
-                                    muxerVideoTrack = muxer.addTrack(encOutFormat)
-                                    if (compatibleAudioFormat != null) {
-                                        muxerAudioTrack = muxer.addTrack(compatibleAudioFormat)
-                                    }
-                                    muxer.start()
-                                    muxerStarted = true
-                                    muxerReady.set(true)
-                                }
-                            }
-                            encIndex >= 0 -> {
-                                val encodedBuf = encoder.getOutputBuffer(encIndex)
-                                if (encodedBuf != null &&
-                                    (encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
-                                    encInfo.size > 0 &&
-                                    muxerReady.get() &&
-                                    muxerVideoTrack >= 0
-                                ) {
-                                    val prevVideoPts = lastVideoPtsUs.get()
-                                    val pts = if (encInfo.presentationTimeUs <= prevVideoPts) {
-                                        prevVideoPts + 1L
-                                    } else {
-                                        encInfo.presentationTimeUs
-                                    }
-                                    lastVideoPtsUs.set(pts)
-                                    encInfo.presentationTimeUs = pts
-
-                                    encodedBuf.position(encInfo.offset)
-                                    encodedBuf.limit(encInfo.offset + encInfo.size)
-                                    synchronized(muxerLock) {
-                                        if (muxerStarted) {
-                                            muxer.writeSampleData(muxerVideoTrack, encodedBuf, encInfo)
-                                        }
-                                    }
-
-                                    val nowMs = System.currentTimeMillis()
-                                    val isEos = (encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                                    if (isEos || nowMs - lastProgressMs >= PROGRESS_UPDATE_INTERVAL_MS) {
-                                        lastProgressMs = nowMs
-                                        val ratio = (pts.toFloat() / durationUs.toFloat()).coerceIn(0f, 1f)
-                                        onProgress(0.05f + ratio * videoWeight, "Cropping video frames…")
-                                    }
-                                }
-                                encoder.releaseOutputBuffer(encIndex, false)
-                                if ((encInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                                    encoderFinished.set(true)
-                                }
+                            if (!videoExtractor.advance()) {
+                                extractorExhausted = true
                             }
                         }
-                    }
-                } catch (t: Throwable) {
-                    if (!stopRequested.get()) {
-                        asyncError.compareAndSet(null, t)
-                        stopRequested.set(true)
+                    } catch (_: IllegalStateException) {
+                        // Codec stopped/released during shutdown
+                    } catch (t: Throwable) {
+                        if (!stopRequested.get()) {
+                            asyncError.compareAndSet(null, t)
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                        }
                     }
                 }
-            }, "CropEncoderDrainer").apply {
-                priority = Thread.MAX_PRIORITY
-                start()
+
+                override fun onOutputBufferAvailable(
+                    codec: MediaCodec,
+                    index: Int,
+                    info: MediaCodec.BufferInfo
+                ) {
+                    if (stopRequested.get()) {
+                        runCatching { codec.releaseOutputBuffer(index, false) }
+                        return
+                    }
+                    try {
+                        val ptsUs = info.presentationTimeUs
+                        val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        val withinRange = ptsUs in trimStartUs..trimEndUs
+                        val doRender = !isCodecConfig && info.size > 0 && withinRange
+
+                        // Pre-trim / out-of-range non-EOS frames skip GL/EGL handoff immediately!
+                        if (!doRender && !isEos) {
+                            codec.releaseOutputBuffer(index, false)
+                            return
+                        }
+
+                        pipelineLock.withLock {
+                            decodedQueue.addLast(
+                                DecodedFrameSlot(
+                                    index = index,
+                                    ptsUs = ptsUs,
+                                    doRender = doRender,
+                                    isEos = isEos
+                                )
+                            )
+                            decodedQueueCondition.signal()
+                        }
+                    } catch (_: IllegalStateException) {
+                        // Codec stopped/released during shutdown
+                    } catch (t: Throwable) {
+                        if (!stopRequested.get()) {
+                            asyncError.compareAndSet(null, t)
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                        }
+                    }
+                }
+
+                override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                    if (!stopRequested.get()) {
+                        asyncError.compareAndSet(null, e)
+                        stopRequested.set(true)
+                        signalAllWaiters()
+                    }
+                }
+
+                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) = Unit
             }
 
-            // Stage 3b: Parallel interleaved audio muxer paced alongside encoded video timestamps
+            var activeDecoder: MediaCodec? = null
+            for (candidate in decoderCandidates) {
+                activeDecoder = tryConfigureAndStartDecoder(
+                    candidate = candidate,
+                    sourceFormat = videoInputFormat,
+                    decoderSurface = decoderSurface,
+                    callback = decoderCallback,
+                    callbackHandler = decoderHandler
+                )
+                if (activeDecoder != null) break
+            }
+            if (activeDecoder == null) {
+                activeDecoder = tryConfigureAndStartDecoder(
+                    candidate = DecoderCandidate(
+                        codecName = "",
+                        overrideMime = null,
+                        preferredOperatingRate = null,
+                        isHardware = false
+                    ),
+                    sourceFormat = videoInputFormat,
+                    decoderSurface = decoderSurface,
+                    callback = decoderCallback,
+                    callbackHandler = decoderHandler
+                )
+            }
+            decoder = activeDecoder ?: return@withContext CropExportState.Error(
+                "No compatible video decoder could start for $inputMime."
+            )
+
+            reportMonotonicProgress(0.05f, "Cropping video frames…")
+
+            // Stage 3b: Event-driven parallel interleaved audio muxer paced alongside encoded video PTS
             val parallelAudioThread: Thread? = if (parallelAudioReady && audioExtractor != null) {
                 Thread({
                     try {
-                        while (!muxerReady.get() && !stopRequested.get() && !encoderFinished.get()) {
-                            Thread.sleep(10L)
+                        pipelineLock.withLock {
+                            while (!muxerReady.get() && !stopRequested.get() && !encoderFinished.get()) {
+                                muxerReadyCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                            }
                         }
                         if (stopRequested.get() || !muxerReady.get() || muxerAudioTrack < 0) return@Thread
 
@@ -484,8 +689,20 @@ object VideoCropProcessor {
                             }
                             val rebasedTime = (rawSampleTime - trimStartUs).coerceAtLeast(0L)
 
-                            while (!stopRequested.get() && !encoderFinished.get() && rebasedTime > lastVideoPtsUs.get() + 1_500_000L) {
-                                Thread.sleep(12L)
+                            if (!encoderFinished.get() && rebasedTime > lastVideoPtsUs.get() + 1_500_000L) {
+                                audioWaitingOnVideoPts.set(true)
+                                try {
+                                    pipelineLock.withLock {
+                                        while (!stopRequested.get() &&
+                                            !encoderFinished.get() &&
+                                            rebasedTime > lastVideoPtsUs.get() + 1_500_000L
+                                        ) {
+                                            videoPtsCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                                        }
+                                    }
+                                } finally {
+                                    audioWaitingOnVideoPts.set(false)
+                                }
                             }
                             if (stopRequested.get()) break
 
@@ -515,10 +732,10 @@ object VideoCropProcessor {
                         if (!stopRequested.get()) {
                             asyncError.compareAndSet(null, t)
                             stopRequested.set(true)
+                            signalAllWaiters()
                         }
                     }
                 }, "CropAudioMuxer").apply {
-                    priority = Thread.MAX_PRIORITY
                     start()
                 }
             } else {
@@ -526,62 +743,72 @@ object VideoCropProcessor {
             }
 
             try {
-                // Stage 2: GL render loop on EGL-current thread
-                val decInfo = MediaCodec.BufferInfo()
+                // Stage 2: Event-driven EGL render loop consumes ready frames with zero polling
                 var decoderDone = false
                 while (!decoderDone && !stopRequested.get()) {
                     if (!coroutineContext.isActive) {
                         stopRequested.set(true)
+                        signalAllWaiters()
                         throw InterruptedException("Export cancelled.")
                     }
                     asyncError.get()?.let { err ->
                         stopRequested.set(true)
+                        signalAllWaiters()
                         throw err
                     }
 
-                    val outIndex = decoder.dequeueOutputBuffer(decInfo, CODEC_WAIT_US)
-                    if (outIndex >= 0) {
-                        val ptsUs = decInfo.presentationTimeUs
-                        val withinRange = ptsUs >= trimStartUs && ptsUs <= trimEndUs
-                        val doRender = decInfo.size > 0 &&
-                            withinRange &&
-                            (decInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0
-                        decoder.releaseOutputBuffer(outIndex, doRender)
-                        if (doRender) {
-                            if (!glContext.awaitNewImage(stopRequested)) {
-                                if (!coroutineContext.isActive) {
-                                    stopRequested.set(true)
-                                    throw InterruptedException("Export cancelled.")
-                                }
-                                asyncError.get()?.let { throw it }
+                    val slot = pipelineLock.withLock {
+                        while (decodedQueue.isEmpty() && !stopRequested.get()) {
+                            if (!coroutineContext.isActive || asyncError.get() != null) break
+                            decodedQueueCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                        }
+                        if (decodedQueue.isEmpty()) null else decodedQueue.removeFirst()
+                    } ?: continue
+
+                    if (slot.doRender) {
+                        decoder.releaseOutputBuffer(slot.index, true)
+                        if (!glContext.awaitNewImage(stopRequested)) {
+                            if (!coroutineContext.isActive) {
+                                stopRequested.set(true)
+                                signalAllWaiters()
+                                throw InterruptedException("Export cancelled.")
                             }
-                            glContext.drawCroppedFrame((ptsUs - trimStartUs).coerceAtLeast(0L))
+                            asyncError.get()?.let { throw it }
                         }
-                        if ((decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            decoderDone = true
-                            encoder.signalEndOfInputStream()
-                        }
+                        glContext.drawCroppedFrame((slot.ptsUs - trimStartUs).coerceAtLeast(0L))
+                    } else {
+                        decoder.releaseOutputBuffer(slot.index, false)
+                    }
+
+                    if (slot.isEos) {
+                        decoderDone = true
+                        encoder.signalEndOfInputStream()
                     }
                 }
 
-                // Wait for encoder drainer to flush remaining encoded packets cleanly
-                while (drainerThread.isAlive && !stopRequested.get()) {
-                    if (!coroutineContext.isActive) {
-                        stopRequested.set(true)
-                        throw InterruptedException("Export cancelled.")
+                // Wait via Condition for encoder EOS instead of join-polling
+                pipelineLock.withLock {
+                    while (!encoderFinished.get() && !stopRequested.get()) {
+                        if (!coroutineContext.isActive) {
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                            throw InterruptedException("Export cancelled.")
+                        }
+                        asyncError.get()?.let { err ->
+                            stopRequested.set(true)
+                            signalAllWaiters()
+                            throw err
+                        }
+                        encoderDoneCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
                     }
-                    asyncError.get()?.let { err ->
-                        stopRequested.set(true)
-                        throw err
-                    }
-                    drainerThread.join(40L)
                 }
 
                 if (parallelAudioThread != null) {
-                    onProgress(0.95f, "Muxing audio track…")
+                    reportMonotonicProgress(0.95f, "Muxing audio track…")
                     while (parallelAudioThread.isAlive && !stopRequested.get()) {
                         if (!coroutineContext.isActive) {
                             stopRequested.set(true)
+                            signalAllWaiters()
                             throw InterruptedException("Export cancelled.")
                         }
                         parallelAudioThread.join(40L)
@@ -591,14 +818,13 @@ object VideoCropProcessor {
                 asyncError.get()?.let { throw it }
             } finally {
                 stopRequested.set(true)
-                runCatching { feederThread.join(500L) }
-                runCatching { drainerThread.join(500L) }
+                signalAllWaiters()
                 runCatching { parallelAudioThread?.join(500L) }
             }
 
             // Fallback sequential audio pass ONLY if parallel audio extractor could not be opened
             if (!parallelAudioReady && muxerStarted && muxerAudioTrack >= 0 && audioTrackIndex >= 0) {
-                onProgress(0.94f, "Muxing audio track…")
+                reportMonotonicProgress(0.94f, "Muxing audio track…")
                 videoExtractor.unselectTrack(videoTrackIndex)
                 videoExtractor.selectTrack(audioTrackIndex)
                 videoExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -652,7 +878,7 @@ object VideoCropProcessor {
                 }
             }
 
-            onProgress(0.98f, "Saving to gallery…")
+            reportMonotonicProgress(0.98f, "Saving to gallery…")
             val galleryUri = exportVideoToMediaStore(
                 context = context,
                 file = outFile,
@@ -674,14 +900,16 @@ object VideoCropProcessor {
                 CropExportState.Error(t.message ?: "Failed to crop and export video.")
             }
         } finally {
-            runCatching { audioExtractor?.release() }
-            runCatching { audioPfd?.close() }
-            runCatching { videoExtractor.release() }
-            runCatching { videoPfd?.close() }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { encoder?.stop() }
             runCatching { encoder?.release() }
+            runCatching { decoderCallbackThread?.quitSafely() }
+            runCatching { encoderCallbackThread?.quitSafely() }
+            runCatching { audioExtractor?.release() }
+            runCatching { audioPfd?.close() }
+            runCatching { videoExtractor.release() }
+            runCatching { videoPfd?.close() }
             if (muxerStarted) {
                 runCatching { muxer?.stop() }
             }
@@ -692,7 +920,7 @@ object VideoCropProcessor {
             runCatching { glContext?.release() }
             runCatching { encoderInputSurface?.release() }
             if (originalThreadPriority != null) {
-                runCatching { android.os.Process.setThreadPriority(originalThreadPriority) }
+                runCatching { Process.setThreadPriority(originalThreadPriority) }
             }
         }
     }
@@ -715,33 +943,50 @@ object VideoCropProcessor {
     }
 
     private fun tryConfigureAndStartDecoder(
-        codecName: String?,
+        candidate: DecoderCandidate,
         sourceFormat: MediaFormat,
-        overrideMime: String?,
-        decoderSurface: Surface
+        decoderSurface: Surface,
+        callback: MediaCodec.Callback,
+        callbackHandler: Handler
     ): MediaCodec? {
-        val targetMime = overrideMime ?: sourceFormat.getString(MediaFormat.KEY_MIME) ?: return null
+        val targetMime = candidate.overrideMime ?: sourceFormat.getString(MediaFormat.KEY_MIME) ?: return null
+        val cacheKey = if (candidate.codecName.isNotBlank()) "${candidate.codecName}|$targetMime" else null
+        val cachedRate = cacheKey?.let { verifiedDecoderRateCache[it] }
+
         data class DecoderAttempt(
             val operatingRate: Int?,
             val priority: Int?
         )
-        val attempts = listOf(
-            DecoderAttempt(operatingRate = TURBO_OPERATING_RATE, priority = 1),
-            DecoderAttempt(operatingRate = 480, priority = 1),
-            DecoderAttempt(operatingRate = null, priority = null)
-        )
-        for (attempt in attempts) {
-            var probeDecoder: MediaCodec? = null
-            val ok = runCatching {
-                probeDecoder = if (codecName != null) {
-                    MediaCodec.createByCodecName(codecName)
-                } else {
-                    MediaCodec.createDecoderByType(targetMime)
+
+        val attempts = buildList {
+            if (cachedRate != null) {
+                add(DecoderAttempt(operatingRate = if (cachedRate > 0) cachedRate else null, priority = if (cachedRate > 0) 1 else null))
+            } else {
+                candidate.preferredOperatingRate?.let { rate ->
+                    add(DecoderAttempt(operatingRate = rate, priority = 1))
                 }
+                add(DecoderAttempt(operatingRate = null, priority = null))
+            }
+        }.distinct()
+
+        val probeDecoder: MediaCodec = runCatching {
+            if (candidate.codecName.isNotBlank()) {
+                MediaCodec.createByCodecName(candidate.codecName)
+            } else {
+                MediaCodec.createDecoderByType(targetMime)
+            }
+        }.getOrNull() ?: return null
+
+        for ((idx, attempt) in attempts.withIndex()) {
+            val ok = runCatching {
+                if (idx > 0) {
+                    probeDecoder.reset()
+                }
+                probeDecoder.setCallback(callback, callbackHandler)
                 // Ensure SurfaceTexture receives raw frames cleanly without Surface-level rotation surprises
                 val decoderFormat = MediaFormat(sourceFormat).apply {
-                    if (overrideMime != null) {
-                        setString(MediaFormat.KEY_MIME, overrideMime)
+                    if (candidate.overrideMime != null) {
+                        setString(MediaFormat.KEY_MIME, candidate.overrideMime)
                     }
                     if (containsKey(MediaFormat.KEY_ROTATION)) {
                         setInteger(MediaFormat.KEY_ROTATION, 0)
@@ -753,43 +998,113 @@ object VideoCropProcessor {
                         setInteger(MediaFormat.KEY_PRIORITY, attempt.priority)
                     }
                 }
-                probeDecoder!!.configure(decoderFormat, decoderSurface, null, 0)
-                probeDecoder!!.start()
+                probeDecoder.configure(decoderFormat, decoderSurface, null, 0)
+                probeDecoder.start()
             }.isSuccess
-            if (ok && probeDecoder != null) {
+
+            if (ok) {
+                if (cacheKey != null && cachedRate == null) {
+                    verifiedDecoderRateCache[cacheKey] = attempt.operatingRate ?: 0
+                }
                 return probeDecoder
             }
-            runCatching { probeDecoder?.stop() }
-            runCatching { probeDecoder?.release() }
         }
+
+        runCatching { probeDecoder.stop() }
+        runCatching { probeDecoder.release() }
         return null
     }
 
-    private fun resolveCandidateDecoders(mimeType: String): List<Pair<String, String?>> {
+    private fun resolveCandidateDecoders(
+        mimeType: String,
+        srcWidth: Int,
+        srcHeight: Int,
+        srcFps: Int
+    ): List<DecoderCandidate> {
         val codecInfos = cachedCodecInfos
-        val primary = codecInfos
-            .filter { info ->
-                !info.isAlias && !info.isEncoder && info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
-            }
-            .sortedByDescending { info ->
-                (if (info.isHardwareAccelerated && !info.isSoftwareOnly) 2 else 0) +
-                    (if (info.isVendor) 1 else 0)
-            }
-            .map { it.name to null }
+        val safeFps = srcFps.coerceAtLeast(1)
+        val isLowResClip = srcWidth > 0 && srcHeight > 0 && (srcWidth.toLong() * srcHeight.toLong() <= MAX_LOW_RES_SW_PIXELS)
+        val requestedPoint = if (srcWidth > 0 && srcHeight > 0) {
+            MediaCodecInfo.VideoCapabilities.PerformancePoint(srcWidth, srcHeight, safeFps)
+        } else {
+            null
+        }
 
+        fun collectForMime(targetMime: String, overrideMime: String?): List<DecoderCandidate> {
+            return codecInfos
+                .filter { info ->
+                    !info.isAlias && !info.isEncoder && info.supportedTypes.any { it.equals(targetMime, ignoreCase = true) }
+                }
+                .mapNotNull { info ->
+                    val caps = runCatching { info.getCapabilitiesForType(targetMime) }.getOrNull()
+                    val videoCaps = caps?.videoCapabilities
+                    if (videoCaps != null && srcWidth > 0 && srcHeight > 0 && !videoCaps.isSizeSupported(srcWidth, srcHeight)) {
+                        return@mapNotNull null
+                    }
+                    val coversRate = if (videoCaps != null && srcWidth > 0 && srcHeight > 0) {
+                        runCatching { videoCaps.areSizeAndRateSupported(srcWidth, srcHeight, safeFps.toDouble()) }.getOrDefault(true)
+                    } else {
+                        true
+                    }
+                    val coversPerformancePoint = requestedPoint != null && (videoCaps?.supportedPerformancePoints?.any {
+                        runCatching { it.covers(requestedPoint) }.getOrDefault(false)
+                    } == true)
+
+                    val isHw = info.isHardwareAccelerated && !info.isSoftwareOnly
+                    val maxOpRate = if (videoCaps != null && srcWidth > 0 && srcHeight > 0) {
+                        val upperFps = runCatching {
+                            videoCaps.getSupportedFrameRatesFor(srcWidth, srcHeight).upper.toInt()
+                        }.getOrDefault(safeFps * 4)
+                        upperFps.coerceIn(safeFps, 480)
+                    } else {
+                        (safeFps * 8).coerceIn(120, 480)
+                    }
+
+                    // Hardware decoders are not always fastest on tiny clips or when they don't cover the requested
+                    // size/rate or PerformancePoint; score capability match cleanly instead of blind HW preference.
+                    val score = buildIntScore(
+                        isHw = isHw,
+                        isVendor = info.isVendor,
+                        coversRate = coversRate,
+                        coversPerformancePoint = coversPerformancePoint,
+                        isLowResClip = isLowResClip
+                    )
+                    score to DecoderCandidate(
+                        codecName = info.name,
+                        overrideMime = overrideMime,
+                        preferredOperatingRate = maxOpRate,
+                        isHardware = isHw
+                    )
+                }
+                .sortedByDescending { it.first }
+                .map { it.second }
+        }
+
+        val primary = collectForMime(mimeType, overrideMime = null)
         if (!mimeType.equals("video/dolby-vision", ignoreCase = true)) {
             return primary
         }
-        val hevcFallbacks = codecInfos
-            .filter { info ->
-                !info.isAlias && !info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }
-            }
-            .sortedByDescending { info ->
-                (if (info.isHardwareAccelerated && !info.isSoftwareOnly) 2 else 0) +
-                    (if (info.isVendor) 1 else 0)
-            }
-            .map { it.name to MediaFormat.MIMETYPE_VIDEO_HEVC }
-        return primary + hevcFallbacks
+        return primary + collectForMime(MediaFormat.MIMETYPE_VIDEO_HEVC, overrideMime = MediaFormat.MIMETYPE_VIDEO_HEVC)
+    }
+
+    private fun buildIntScore(
+        isHw: Boolean,
+        isVendor: Boolean,
+        coversRate: Boolean,
+        coversPerformancePoint: Boolean,
+        isLowResClip: Boolean
+    ): Int {
+        var score = 0
+        if (coversRate) score += 20
+        if (coversPerformancePoint) score += 10
+        if (isHw) {
+            score += if (isLowResClip && !coversPerformancePoint) 4 else 16
+            if (isVendor) score += 2
+        } else {
+            // Fast Codec2 / software decoder can beat throttled/unverified HW decoders on tiny clips
+            score += if (isLowResClip) 12 else 4
+        }
+        return score
     }
 
     private fun resolveVideoEncoderCandidates(
@@ -871,6 +1186,9 @@ object VideoCropProcessor {
                     }
 
                     val fastestComplexity = runCatching { encoderCaps?.complexityRange?.lower }.getOrNull()
+                    val calibratedOpRate = runCatching {
+                        videoCaps.getSupportedFrameRatesFor(outW, outH).upper.toInt().coerceIn(frameRate.coerceAtLeast(30), 480)
+                    }.getOrElse { (frameRate * 8).coerceIn(120, 480) }
 
                     val entry = container to SelectedVideoEncoder(
                         codecName = info.name,
@@ -882,7 +1200,8 @@ object VideoCropProcessor {
                         frameRate = frameRate,
                         bitrateBps = safeBitrate,
                         bitrateMode = bitrateMode,
-                        fastestComplexity = fastestComplexity
+                        fastestComplexity = fastestComplexity,
+                        preferredOperatingRate = calibratedOpRate
                     )
                     if (info.isHardwareAccelerated && !info.isSoftwareOnly) {
                         hwCandidates += entry
@@ -892,26 +1211,29 @@ object VideoCropProcessor {
                 }
             }
 
-            // Strictly prefer verified hardware-accelerated encoders first with exact dimension alignment
+            // Strictly prefer verified hardware-accelerated Surface encoders first with exact dimension alignment
             candidates += hwCandidates
 
-            // System-default fallback before software encoders
-            for (mime in candidateMimes) {
-                candidates += container to SelectedVideoEncoder(
-                    codecName = null,
-                    mimeType = mime,
-                    isHardware = true,
-                    isSoftwareOnly = false,
-                    width = (requestedWidth and 15.inv()).coerceAtLeast(16),
-                    height = (requestedHeight and 15.inv()).coerceAtLeast(16),
-                    frameRate = frameRate,
-                    bitrateBps = requestedBitrateBps,
-                    bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
-                    fastestComplexity = null
-                )
+            // Only add system-default fallback if no explicit hardware encoder matched for this container
+            if (hwCandidates.isEmpty()) {
+                for (mime in candidateMimes) {
+                    candidates += container to SelectedVideoEncoder(
+                        codecName = null,
+                        mimeType = mime,
+                        isHardware = true,
+                        isSoftwareOnly = false,
+                        width = (requestedWidth and 15.inv()).coerceAtLeast(16),
+                        height = (requestedHeight and 15.inv()).coerceAtLeast(16),
+                        frameRate = frameRate,
+                        bitrateBps = requestedBitrateBps,
+                        bitrateMode = MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR,
+                        fastestComplexity = null,
+                        preferredOperatingRate = (frameRate * 4).coerceIn(120, 240)
+                    )
+                }
             }
 
-            // Software-only encoders strictly last resort
+            // Software-only Surface encoders as last resort
             candidates += swCandidates
         }
         return candidates
@@ -923,7 +1245,9 @@ object VideoCropProcessor {
         iFrameIntervalSec: Int,
         colorStandard: Int?,
         colorRange: Int?,
-        colorTransfer: Int?
+        colorTransfer: Int?,
+        callback: MediaCodec.Callback,
+        callbackHandler: Handler
     ) {
         data class Attempt(
             val bitrateMode: Int?,
@@ -935,22 +1259,34 @@ object VideoCropProcessor {
 
         val hasColorMetadata = colorStandard != null || colorRange != null || colorTransfer != null
         val hasComplexity = spec.fastestComplexity != null
+        val calibratedRate = spec.preferredOperatingRate
         val attempts = buildList {
             if (hasColorMetadata) {
-                add(Attempt(spec.bitrateMode, true, TURBO_OPERATING_RATE, 1, hasComplexity))
-                add(Attempt(spec.bitrateMode, true, 480, 1, hasComplexity))
+                if (calibratedRate != null) {
+                    add(Attempt(spec.bitrateMode, true, calibratedRate, 1, hasComplexity))
+                }
                 add(Attempt(spec.bitrateMode, true, null, null, false))
             }
-            add(Attempt(spec.bitrateMode, false, TURBO_OPERATING_RATE, 1, hasComplexity))
-            add(Attempt(spec.bitrateMode, false, 480, 1, hasComplexity))
+            if (calibratedRate != null) {
+                add(Attempt(spec.bitrateMode, false, calibratedRate, 1, hasComplexity))
+            }
             add(Attempt(spec.bitrateMode, false, null, null, false))
             if (spec.bitrateMode != null) {
                 add(Attempt(null, false, null, null, false))
             }
         }
 
+        val cacheKey = spec.codecName?.let { "$it|${spec.mimeType}|color=$hasColorMetadata" }
+        val cachedIdx = cacheKey?.let { verifiedEncoderAttemptCache[it] }
+        val orderedIndices = if (cachedIdx != null && cachedIdx in attempts.indices) {
+            listOf(cachedIdx) + attempts.indices.filter { it != cachedIdx }
+        } else {
+            attempts.indices.toList()
+        }
+
         var lastError: Throwable? = null
-        for (attempt in attempts) {
+        for ((loopPos, attemptIdx) in orderedIndices.withIndex()) {
+            val attempt = attempts[attemptIdx]
             val format = MediaFormat.createVideoFormat(spec.mimeType, spec.width, spec.height).apply {
                 setInteger(
                     MediaFormat.KEY_COLOR_FORMAT,
@@ -979,11 +1315,19 @@ object VideoCropProcessor {
             }
 
             val res = runCatching {
+                if (loopPos > 0) {
+                    encoder.reset()
+                }
+                encoder.setCallback(callback, callbackHandler)
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
-            if (res.isSuccess) return
+            if (res.isSuccess) {
+                if (cacheKey != null) {
+                    verifiedEncoderAttemptCache[cacheKey] = attemptIdx
+                }
+                return
+            }
             lastError = res.exceptionOrNull()
-            runCatching { encoder.reset() }
         }
         throw lastError ?: IllegalStateException("Unable to configure video encoder.")
     }
@@ -1235,7 +1579,10 @@ object VideoCropProcessor {
     private class EglCropSurface(
         encoderSurface: Surface,
         cropRect: NormalizedCropRect,
-        rotationDegrees: Int
+        rotationDegrees: Int,
+        private val outputWidth: Int,
+        private val outputHeight: Int,
+        private val useNearestFiltering: Boolean
     ) {
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -1248,10 +1595,11 @@ object VideoCropProcessor {
         private var surfaceTexture: SurfaceTexture? = null
 
         private val frameSync = Object()
-        @Volatile
-        private var frameAvailable = false
+        private var pendingFrameCount = 0
 
         private val stMatrix = FloatArray(16)
+        private val lastUploadedStMatrix = FloatArray(16)
+        private var hasUploadedStMatrix = false
         private val vertexBuffer: FloatBuffer
         private val texBuffer: FloatBuffer
 
@@ -1346,15 +1694,16 @@ object VideoCropProcessor {
             GLES20.glGenTextures(1, textures, 0)
             textureId = textures[0]
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR.toFloat())
-            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR.toFloat())
+            val filter = if (useNearestFiltering) GLES20.GL_NEAREST.toFloat() else GLES20.GL_LINEAR.toFloat()
+            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+            GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, filter)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
             return SurfaceTexture(textureId).also { st ->
                 st.setOnFrameAvailableListener({
                     synchronized(frameSync) {
-                        frameAvailable = true
+                        pendingFrameCount++
                         frameSync.notifyAll()
                     }
                 }, handler)
@@ -1362,18 +1711,24 @@ object VideoCropProcessor {
             }
         }
 
+        fun notifyStop() {
+            synchronized(frameSync) {
+                frameSync.notifyAll()
+            }
+        }
+
         fun awaitNewImage(stopRequested: AtomicBoolean): Boolean {
             synchronized(frameSync) {
                 val deadline = System.currentTimeMillis() + 3_000L
-                while (!frameAvailable) {
+                while (pendingFrameCount <= 0) {
                     if (stopRequested.get()) return false
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0L) {
                         error("Timed out waiting for decoded video frame.")
                     }
-                    frameSync.wait(minOf(remaining, 10L))
+                    frameSync.wait(minOf(remaining, 250L))
                 }
-                frameAvailable = false
+                pendingFrameCount = 0
             }
             surfaceTexture?.updateTexImage()
             return true
@@ -1383,7 +1738,11 @@ object VideoCropProcessor {
             val st = surfaceTexture ?: return
             st.getTransformMatrix(stMatrix)
 
-            GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+            if (!hasUploadedStMatrix || !stMatrix.contentEquals(lastUploadedStMatrix)) {
+                System.arraycopy(stMatrix, 0, lastUploadedStMatrix, 0, stMatrix.size)
+                hasUploadedStMatrix = true
+                GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+            }
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1_000L)
@@ -1392,6 +1751,7 @@ object VideoCropProcessor {
 
         private fun setupGlShader() {
             val vertexSrc = """
+                precision highp float;
                 attribute vec4 aPosition;
                 attribute vec4 aTextureCoord;
                 uniform mat4 uSTMatrix;
@@ -1404,7 +1764,11 @@ object VideoCropProcessor {
 
             val fragmentSrc = """
                 #extension GL_OES_EGL_image_external : require
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                precision highp float;
+                #else
                 precision mediump float;
+                #endif
                 varying vec2 vTextureCoord;
                 uniform samplerExternalOES sTexture;
                 void main() {
@@ -1418,6 +1782,8 @@ object VideoCropProcessor {
             GLES20.glAttachShader(program, vs)
             GLES20.glAttachShader(program, fs)
             GLES20.glLinkProgram(program)
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
 
             val linkStatus = IntArray(1)
             GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linkStatus, 0)
@@ -1429,9 +1795,15 @@ object VideoCropProcessor {
             aTexHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
             uStMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
 
+            // Restrict GPU rasterization & fragment shading strictly to exact cropped output surface bounds
+            GLES20.glViewport(0, 0, outputWidth, outputHeight)
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
+            GLES20.glScissor(0, 0, outputWidth, outputHeight)
             GLES20.glDisable(GLES20.GL_BLEND)
             GLES20.glDisable(GLES20.GL_DITHER)
             GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glDisable(GLES20.GL_STENCIL_TEST)
+            GLES20.glDisable(GLES20.GL_CULL_FACE)
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
 
