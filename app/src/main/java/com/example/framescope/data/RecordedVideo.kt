@@ -8,5 +8,6 @@ data class RecordedVideo(
     val height: Int,
     val sizeBytes: Long,
     val bitrateBps: Long,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val isCropExport: Boolean = false
 )

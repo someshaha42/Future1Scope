@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -1196,6 +1197,7 @@ internal fun RecentProjectsSection(
     activeExportCounts: Map<String, Int> = emptyMap(),
     onOpenSettings: () -> Unit,
     onOpenInGallery: (CropProjectRecord) -> Unit,
+    onOpenInfo: (CropProjectRecord) -> Unit = {},
     onEditProject: (CropProjectRecord) -> Unit,
     onShareProject: (CropProjectRecord) -> Unit = {},
     onRequestDelete: (CropProjectRecord) -> Unit
@@ -1311,124 +1313,62 @@ internal fun RecentProjectsSection(
                                         overflow = TextOverflow.Ellipsis
                                     )
 
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = FrameScopeColors.SelectionBlueTint,
-                                            border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue)
-                                        ) {
-                                            Text(
-                                                text = project.aspectRatio.label,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-
-                                        if (expFileExists && !project.exportedFormatLabel.isNullOrBlank()) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = FrameScopeColors.ReadyGreenBg,
-                                                border = BorderStroke(1.dp, FrameScopeColors.ReadyGreen.copy(alpha = 0.5f))
-                                            ) {
-                                                Text(
-                                                    text = project.exportedFormatLabel,
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    color = FrameScopeColors.ReadyGreen,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        } else {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = FrameScopeColors.ElevatedSurface,
-                                                border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle)
-                                            ) {
-                                                Text(
-                                                    text = "Draft",
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    ),
-                                                    color = FrameScopeColors.TextSecondary,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
-
-                                        val w = if (project.exportedWidth > 0) project.exportedWidth else project.outputWidth
-                                        val h = if (project.exportedHeight > 0) project.exportedHeight else project.outputHeight
-                                        val dims = if (w > 0 && h > 0) "${w}×${h}" else ""
-                                        if (dims.isNotEmpty()) {
-                                            Text(
-                                                text = dims,
-                                                style = MaterialTheme.typography.labelMedium.copy(
-                                                    fontFamily = FontFamily.Default,
-                                                    fontFeatureSettings = "tnum"
-                                                ),
-                                                color = FrameScopeColors.TextSecondary,
-                                                maxLines = 1
-                                            )
-                                        }
-
-                                        val activeCount = activeExportCounts[project.id] ?: 0
-                                        if (activeCount > 0) {
-                                            Surface(
-                                                shape = RoundedCornerShape(6.dp),
-                                                color = FrameScopeColors.SelectionBlueTint,
-                                                border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue)
-                                            ) {
-                                                Text(
-                                                    text = if (activeCount == 1) "Exporting" else "Exporting ($activeCount)",
-                                                    style = MaterialTheme.typography.labelMedium.copy(
-                                                        fontSize = 10.5.sp,
-                                                        fontWeight = FontWeight.Bold
-                                                    ),
-                                                    color = FrameScopeColors.SelectionBlue,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                )
-                                            }
-                                        }
+                                    val storageSizeText = remember(project) {
+                                        calculateProjectStorageSizeText(project)
                                     }
-
-                                    val sourceNote = if (project.localCopyPath != null) "App Copy" else "Gallery Source"
                                     Text(
-                                        text = "${timeFormat.format(Date(project.updatedAtMs))} • $sourceNote",
+                                        text = storageSizeText,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = FrameScopeColors.TextMuted,
+                                        color = FrameScopeColors.TextSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
-                                Surface(
-                                    shape = CircleShape,
-                                    color = FrameScopeColors.SelectionBlueTint,
-                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .minimumInteractiveComponentSize()
-                                        .clip(CircleShape)
-                                        .clickable { onOpenInGallery(project) }
-                                        .testTag("play_project_item_$index")
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.PlayArrow,
-                                            contentDescription = "Play ${project.title}",
-                                            tint = FrameScopeColors.SelectionBlue,
-                                            modifier = Modifier.size(28.dp)
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = FrameScopeColors.ElevatedSurface,
+                                        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable { onOpenInfo(project) }
+                                            .testTag("info_project_item_$index")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Info,
+                                                contentDescription = "Info for ${project.title}",
+                                                tint = FrameScopeColors.SelectionBlue,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = FrameScopeColors.SelectionBlueTint,
+                                        border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable { onOpenInGallery(project) }
+                                            .testTag("play_project_item_$index")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Play ${project.title}",
+                                                tint = FrameScopeColors.SelectionBlue,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1764,4 +1704,41 @@ internal fun formatTimelineMs(ms: Long): String {
         String.format(locale, "%02d:%02d", mins, secs)
     }
 }
+
+private fun calculateProjectStorageSizeText(project: com.example.framescope.crop.CropProjectRecord): String {
+    var totalBytes = 0L
+    project.exportedFilePath?.let { path ->
+        val f = java.io.File(path)
+        if (f.exists()) totalBytes += f.length()
+    }
+    project.exportHistory.forEach { item ->
+        item.outputPath?.let { p ->
+            val f = java.io.File(p)
+            if (f.exists()) totalBytes += f.length()
+        }
+    }
+    project.localCopyPath?.let { path ->
+        val f = java.io.File(path)
+        if (f.exists()) totalBytes += f.length()
+    }
+
+    val sizeStr = if (totalBytes > 0L) {
+        val mb = totalBytes / (1024.0 * 1024.0)
+        if (mb >= 1000.0) {
+            String.format(Locale.getDefault(), "%.2f GB", mb / 1024.0)
+        } else {
+            String.format(Locale.getDefault(), "%.1f MB", mb)
+        }
+    } else {
+        "Draft"
+    }
+
+    val durStr = if (project.durationMs > 0L) {
+        val sec = (project.durationMs / 1000L).coerceAtLeast(0L)
+        String.format(Locale.getDefault(), "%02d:%02d • ", sec / 60, sec % 60)
+    } else ""
+
+    return "$durStr$sizeStr"
+}
+
 

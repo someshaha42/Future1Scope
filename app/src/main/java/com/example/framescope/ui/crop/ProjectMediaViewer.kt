@@ -61,6 +61,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.BrightnessHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FastForward
@@ -1507,111 +1508,19 @@ internal fun ProjectMediaViewer(
                             )
                         }
 
-                        Box {
-                            FloatingViewerIconButton(
-                                onClick = {
-                                    showMoreMenu = true
-                                    controlsInteractionNonce++
-                                },
-                                modifier = Modifier.testTag("viewer_more_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "More options",
-                                    tint = if (showMoreMenu) GoogleFilesAccentBlue else Color.White,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-
-                            DropdownMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false },
-                                containerColor = GoogleFilesSurface,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, ViewerGlassRimTop)
-                            ) {
-                                    if (project.mediaType == CropMediaType.VIDEO) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "Skip seconds (${formatSkipSecondsLabel(skipSeconds)})",
-                                                    color = Color.White
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Timer,
-                                                    contentDescription = null,
-                                                    tint = GoogleFilesAccentBlue
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreMenu = false
-                                                showSkipDialog = true
-                                            },
-                                            modifier = Modifier.testTag("viewer_menu_skip_seconds")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "Playback speed (${formatSpeedLabel(playbackSpeed)})",
-                                                    color = Color.White
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Speed,
-                                                    contentDescription = null,
-                                                    tint = GoogleFilesAccentBlue
-                                                )
-                                            },
-                                            onClick = {
-                                                showMoreMenu = false
-                                                showSpeedDialog = true
-                                            },
-                                            modifier = Modifier.testTag("viewer_menu_speed")
-                                        )
-
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (isLooping) "Loop: On" else "Loop: Off",
-                                                    color = Color.White
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (isLooping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                                                    contentDescription = null,
-                                                    tint = if (isLooping) GoogleFilesAccentBlue else Color.White.copy(alpha = 0.8f)
-                                                )
-                                            },
-                                            onClick = {
-                                                isLooping = !isLooping
-                                                showMoreMenu = false
-                                                controlsInteractionNonce++
-                                            },
-                                            modifier = Modifier.testTag("viewer_menu_loop")
-                                        )
-                                    }
-
-                                    DropdownMenuItem(
-                                        text = { Text("File info", color = Color.White) },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Info,
-                                                contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.85f)
-                                            )
-                                        },
-                                        onClick = {
-                                            showMoreMenu = false
-                                            showInfoDialog = true
-                                        },
-                                        modifier = Modifier.testTag("viewer_menu_info")
-                                    )
-                            }
+                        FloatingViewerIconButton(
+                            onClick = {
+                                showInfoDialog = true
+                                controlsInteractionNonce++
+                            },
+                            modifier = Modifier.testTag("viewer_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Media info",
+                                tint = if (showInfoDialog) GoogleFilesAccentBlue else Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
                         }
                     }
                 }
@@ -1838,49 +1747,70 @@ internal fun ProjectMediaViewer(
                 )
             }
 
-            // Files by Google Media File Info Dialog
+            // Media Metadata Dialog
             if (showInfoDialog) {
+                val mediaFile = remember(project, resolvedUri) {
+                    val p = project.exportedFilePath ?: project.localCopyPath ?: resolvedUri?.path
+                    if (p != null) File(p) else null
+                }
+                val fileSizeStr = remember(mediaFile) {
+                    val len = mediaFile?.takeIf { it.exists() }?.length() ?: 0L
+                    if (len > 0L) {
+                        val mb = len / (1024.0 * 1024.0)
+                        if (mb >= 1000.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
+                        else String.format(Locale.US, "%.1f MB", mb)
+                    } else "Unknown"
+                }
+                val resStr = remember(activeSourceDims, project) {
+                    val (w, h) = activeSourceDims
+                    if (w > 0 && h > 0) "$w × $h" else "Original"
+                }
+
                 AlertDialog(
                     onDismissRequest = { showInfoDialog = false },
                     containerColor = GoogleFilesSurface,
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.border(1.dp, ViewerGlassRimTop, RoundedCornerShape(20.dp)),
                     title = {
-                        Text(
-                            text = "File info",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
-                        )
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = null,
+                                tint = GoogleFilesAccentBlue,
+                                modifier = Modifier.size(22.dp)
+                            )
                             Text(
-                                text = "Name: ${project.title}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Media Info",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White
                             )
-                            Text(
-                                text = "Details: $aspectSummaryText",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
+                        }
+                    },
+                    text = {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ViewerInfoItemRow("Name", project.title)
+                            ViewerInfoItemRow("Type", if (project.mediaType == CropMediaType.VIDEO) "Video" else "Image")
+                            ViewerInfoItemRow("Resolution", resStr)
                             if (project.mediaType == CropMediaType.VIDEO && videoDurationMs > 0L) {
-                                Text(
-                                    text = "Duration: ${formatTimelineMs(videoDurationMs)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.8f)
-                                )
+                                ViewerInfoItemRow("Duration", formatTimelineMs(videoDurationMs))
+                            }
+                            ViewerInfoItemRow("File Size", fileSizeStr)
+                            if (mediaFile != null && mediaFile.exists()) {
+                                ViewerInfoItemRow("Location", mediaFile.absolutePath)
                             }
                             if (projects.size > 1 && currentIndex >= 0) {
-                                Text(
-                                    text = "Item ${currentIndex + 1} of ${projects.size} (Swipe left/right to switch)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.7f)
-                                )
+                                ViewerInfoItemRow("Item", "${currentIndex + 1} of ${projects.size}")
                             }
                         }
                     },
                     confirmButton = {
                         TextButton(onClick = { showInfoDialog = false }) {
-                            Text("OK", color = GoogleFilesAccentBlue)
+                            Text("OK", color = GoogleFilesAccentBlue, fontWeight = FontWeight.Bold)
                         }
                     }
                 )
@@ -2323,3 +2253,20 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is ContextWrapper -> baseContext.findActivity()
     else -> null
 }
+
+@Composable
+private fun ViewerInfoItemRow(label: String, value: String) {
+    Column {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            color = Color.White.copy(alpha = 0.6f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = Color.White
+        )
+    }
+}
+

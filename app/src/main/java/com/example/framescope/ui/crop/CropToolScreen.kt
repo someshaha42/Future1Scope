@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -167,6 +168,7 @@ fun CropToolScreen(
     var viewingExportJobId by rememberSaveable { mutableStateOf<String?>(null) }
     var showProjectSettingsDialog by remember { mutableStateOf(false) }
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
+    var viewingProjectInfo by remember { mutableStateOf<CropProjectRecord?>(null) }
     var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCropSlider.NONE) }
     var showMediaInfoOverlay by rememberSaveable { mutableStateOf(false) }
 
@@ -316,6 +318,100 @@ fun CropToolScreen(
                     modifier = Modifier.testTag("confirm_delete_project_button")
                 ) {
                     Text("Remove", color = FrameScopeColors.SpecRedText, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    viewingProjectInfo?.let { proj ->
+        val expFile = proj.exportedFilePath?.let { File(it) }
+        val expExists = expFile != null && expFile.exists()
+        val totalSizeStr = remember(proj) {
+            var totalBytes = 0L
+            if (expExists) totalBytes += expFile.length()
+            proj.exportHistory.forEach { h ->
+                h.outputPath?.let { p ->
+                    val f = File(p)
+                    if (f.exists()) totalBytes += f.length()
+                }
+            }
+            proj.localCopyPath?.let { p ->
+                val f = File(p)
+                if (f.exists()) totalBytes += f.length()
+            }
+            if (totalBytes > 0L) {
+                val mb = totalBytes / (1024.0 * 1024.0)
+                if (mb >= 1000.0) String.format(Locale.getDefault(), "%.2f GB", mb / 1024.0)
+                else String.format(Locale.getDefault(), "%.1f MB (%d bytes)", mb, totalBytes)
+            } else "Draft (No exported files)"
+        }
+        val outDims = "${proj.outputWidth} × ${proj.outputHeight}"
+        val durText = if (proj.durationMs > 0L) {
+            val sec = (proj.durationMs / 1000L).coerceAtLeast(0L)
+            String.format(Locale.getDefault(), "%02d:%02d (%d sec)", sec / 60, sec % 60, sec)
+        } else "N/A"
+
+        AlertDialog(
+            onDismissRequest = { viewingProjectInfo = null },
+            containerColor = FrameScopeColors.BackgroundSecondary,
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = FrameScopeColors.SelectionBlue,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = "Project Metadata",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = FrameScopeColors.TextPrimary
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column {
+                        Text("Title", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(proj.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = FrameScopeColors.TextPrimary)
+                    }
+                    Column {
+                        Text("Type", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(if (proj.mediaType == CropMediaType.VIDEO) "Video" else "Image", style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                    }
+                    Column {
+                        Text("Output Dimensions", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(outDims, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                    }
+                    if (proj.mediaType == CropMediaType.VIDEO) {
+                        Column {
+                            Text("Duration", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                            Text(durText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        }
+                    }
+                    Column {
+                        Text("Storage Footprint", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(totalSizeStr, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                    }
+                    Column {
+                        Text("Status", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(if (expExists) "Exported (${proj.exportHistory.size + 1} export(s))" else "Draft", style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                    }
+                    if (expExists) {
+                        Column {
+                            Text("Exported Path", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                            Text(proj.exportedFilePath ?: "", style = MaterialTheme.typography.bodySmall, color = FrameScopeColors.TextSecondary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingProjectInfo = null }) {
+                    Text("Close", color = FrameScopeColors.SelectionBlue, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -574,6 +670,9 @@ fun CropToolScreen(
                             onOpenSettings = { showProjectSettingsDialog = true },
                             onOpenInGallery = { project ->
                                 viewingRecentProjectId = project.id
+                            },
+                            onOpenInfo = { project ->
+                                viewingProjectInfo = project
                             },
                             onEditProject = viewModel::openProject,
                             onShareProject = { proj ->

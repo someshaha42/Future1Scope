@@ -29,20 +29,38 @@ class RecordingsRepository(private val context: Context) {
         return File(getRecordingsDirectory(), "FrameScope_$stamp.mp4")
     }
 
+    fun getCropExportsDirectory(): File {
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+        return File(base, "FrameScopeCrops").apply {
+            if (!exists()) mkdirs()
+        }
+    }
+
     suspend fun loadRecordings(): List<RecordedVideo> = withContext(Dispatchers.IO) {
-        val dir = getRecordingsDirectory()
-        val files = dir.listFiles { file ->
+        val recDir = getRecordingsDirectory()
+        val cropDir = getCropExportsDirectory()
+
+        val recFiles = recDir.listFiles { file ->
             file.isFile && file.extension.equals("mp4", ignoreCase = true) && file.length() > 0L
-        }?.sortedByDescending { it.lastModified() }.orEmpty()
+        }?.map { file -> file to false }.orEmpty()
+
+        val cropFiles = cropDir.listFiles { file ->
+            file.isFile && (file.extension.equals("mp4", ignoreCase = true) ||
+                           file.extension.equals("webm", ignoreCase = true) ||
+                           file.extension.equals("3gp", ignoreCase = true)) && file.length() > 0L
+        }?.map { file -> file to true }.orEmpty()
+
+        val allFiles = (recFiles + cropFiles).distinctBy { it.first.absolutePath }
+            .sortedByDescending { it.first.lastModified() }
 
         coroutineScope {
-            files.map { file ->
-                async { readMetadata(file) }
+            allFiles.map { (file, isExported) ->
+                async { readMetadata(file, isExported) }
             }.awaitAll()
         }
     }
 
-    private fun readMetadata(file: File): RecordedVideo {
+    private fun readMetadata(file: File, isCropExport: Boolean = false): RecordedVideo {
         val retriever = MediaMetadataRetriever()
         var durationMs = 0L
         var width = 0
@@ -71,7 +89,8 @@ class RecordingsRepository(private val context: Context) {
             height = height,
             sizeBytes = file.length(),
             bitrateBps = bitrate,
-            createdAtMs = file.lastModified()
+            createdAtMs = file.lastModified(),
+            isCropExport = isCropExport
         )
     }
 
