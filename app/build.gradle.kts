@@ -85,6 +85,9 @@ dependencies {
 val validateUiProtection by tasks.registering(Exec::class) {
     group = "verification"
     description = "Validates protected UI files against the approved Git baseline and SHA-256 manifest."
+    onlyIf {
+        rootProject.layout.projectDirectory.dir(".git").asFile.exists()
+    }
     workingDir = rootProject.layout.projectDirectory.asFile
     commandLine("bash", rootProject.layout.projectDirectory.file("scripts/validate-ui.sh").asFile.absolutePath)
 }
