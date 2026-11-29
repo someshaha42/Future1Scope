@@ -50,7 +50,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.StayCurrentLandscape
 import androidx.compose.material.icons.rounded.StayCurrentPortrait
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -277,26 +276,20 @@ fun HomeScreen(
 
     FloatingPassThroughInfoContainer(
         visible = showEncodingInfoOverlay,
-        overlayTitle = stringResource(R.string.encoding_settings_title),
         overlayTestTag = "home_encoding_info_overlay",
-        overlayPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 74.dp, bottom = 14.dp),
+        overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 74.dp, bottom = 14.dp),
         overlayAlignment = Alignment.Center,
         maxOverlayHeightFraction = 0.72f,
         infoContent = {
             FloatingInfoItemRow(
-                label = "Active Video Codec",
-                value = settings.videoCodec.displayName,
-                subtitle = "${settings.videoCodec.shortName} • ${settings.videoCodec.defaultBitrateMbps} Mbps Hardware",
-                icon = Icons.Rounded.Tune,
-                statusBadge = "Active",
+                label = "Codec",
+                value = "${settings.videoCodec.displayName} • ${settings.videoCodec.defaultBitrateMbps} Mbps",
                 statusPositive = true
             )
             COMMON_SPEC_ITEMS.forEach { spec ->
                 FloatingInfoItemRow(
                     label = spec.title,
-                    value = spec.value,
-                    subtitle = spec.subtitle,
-                    icon = spec.icon
+                    value = spec.value
                 )
             }
         }

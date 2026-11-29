@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -413,21 +411,19 @@ fun SelectableOptionCard(
 }
 
 /**
- * Floating translucent read-only info overlay container:
- * - Renders floating over the screen content without blocking taps on underlying buttons
- *   (taps pass through to any underlying button, including the toggle icon itself).
- * - Vertical drag gestures starting inside the floating panel scroll the read-only content
- *   smoothly (with momentum fling) without triggering accidental clicks underneath.
+ * Floating pure-text read-only info overlay container:
+ * - Renders bold floating text directly over the screen with no box background, border, icons, or dividers.
+ * - Taps pass straight through to any underlying buttons (including the toggle icon itself).
+ * - Vertical drag gestures starting inside the floating text bounds scroll smoothly without clicking underneath.
  */
 @Composable
 fun FloatingPassThroughInfoContainer(
     visible: Boolean,
-    overlayTitle: String,
     overlayTestTag: String,
     modifier: Modifier = Modifier,
-    overlayPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 72.dp),
+    overlayPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 72.dp),
     overlayAlignment: Alignment = Alignment.Center,
-    maxOverlayHeightFraction: Float = 0.64f,
+    maxOverlayHeightFraction: Float = 0.68f,
     infoContent: @Composable ColumnScope.() -> Unit,
     screenContent: @Composable BoxScope.() -> Unit
 ) {
@@ -536,184 +532,88 @@ fun FloatingPassThroughInfoContainer(
 
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn() + scaleIn(initialScale = 0.96f),
-            exit = fadeOut() + scaleOut(targetScale = 0.96f),
+            enter = fadeIn() + scaleIn(initialScale = 0.97f),
+            exit = fadeOut() + scaleOut(targetScale = 0.97f),
             modifier = Modifier
                 .align(overlayAlignment)
                 .padding(overlayPadding)
         ) {
             val containerH = containerCoords?.size?.height ?: 0
             val maxOverlayHeightDp = if (containerH > 0) {
-                with(density) { (containerH * maxOverlayHeightFraction).toDp().coerceIn(200.dp, 560.dp) }
+                with(density) { (containerH * maxOverlayHeightFraction).toDp().coerceIn(200.dp, 580.dp) }
             } else {
-                440.dp
+                460.dp
             }
 
-            val panelShape = RoundedCornerShape(22.dp)
-            val panelTop = if (FrameScopeColors.IsDark) Color(0xBD0F1727) else Color(0xC7F6F9FF)
-            val panelBottom = if (FrameScopeColors.IsDark) Color(0xAD152035) else Color(0xBAECF2FD)
-            val borderTop = if (FrameScopeColors.IsDark) {
-                FrameScopeColors.SelectionBlueLight.copy(alpha = 0.48f)
-            } else {
-                Color.White.copy(alpha = 0.92f)
-            }
-            val borderBottom = FrameScopeColors.SelectionBlue.copy(alpha = 0.36f)
-
-            // Zero clickable / pointerInput modifiers inside the overlay so taps always pass through.
+            // Pure bold text layer: zero backgrounds, borders, icons, or pointer modifiers.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = maxOverlayHeightDp)
                     .onGloballyPositioned { overlayCoords = it }
-                    .clip(panelShape)
-                    .background(Brush.verticalGradient(listOf(panelTop, panelBottom)))
-                    .border(1.25.dp, Brush.linearGradient(listOf(borderTop, borderBottom)), panelShape)
                     .testTag(overlayTestTag)
             ) {
-                Column(
+                Layout(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(FrameScopeColors.SelectionBlueTint),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
-                                    contentDescription = null,
-                                    tint = FrameScopeColors.SelectionBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Text(
-                                text = overlayTitle,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = FrameScopeColors.TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = FrameScopeColors.SelectionBlueTint,
-                            border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = if (maxScrollPx > 1f) "Scroll • Read-only" else "Read-only",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
+                        .padding(end = if (maxScrollPx > 1f) 8.dp else 0.dp)
+                        .clipToBounds(),
+                    content = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            content = infoContent
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.22f))
+                ) { measurables, constraints ->
+                    val childMaxW = constraints.maxWidth
+                    val placeable = measurables.first().measure(
+                        Constraints(
+                            minWidth = childMaxW,
+                            maxWidth = childMaxW,
+                            minHeight = 0,
+                            maxHeight = Constraints.Infinity
+                        )
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    val viewportH = if (constraints.hasBoundedHeight) {
+                        placeable.height.coerceAtMost(constraints.maxHeight)
+                    } else {
+                        placeable.height
+                    }
+                    val nextMaxScroll = (placeable.height - viewportH).coerceAtLeast(0).toFloat()
+                    if (maxScrollPx != nextMaxScroll) {
+                        maxScrollPx = nextMaxScroll
+                    }
+                    if (viewportHeightPx != viewportH.toFloat()) {
+                        viewportHeightPx = viewportH.toFloat()
+                    }
+                    if (contentHeightPx != placeable.height.toFloat()) {
+                        contentHeightPx = placeable.height.toFloat()
+                    }
+                    if (scrollOffsetPx > nextMaxScroll) {
+                        scrollOffsetPx = nextMaxScroll
+                    }
+                    val drawOffsetY = -scrollOffsetPx.roundToInt().coerceIn(0, nextMaxScroll.roundToInt())
+                    layout(childMaxW, viewportH) {
+                        placeable.placeRelative(0, drawOffsetY)
+                    }
+                }
+
+                if (maxScrollPx > 1f && viewportHeightPx > 0f && contentHeightPx > viewportHeightPx) {
+                    val trackH = viewportHeightPx
+                    val thumbH = ((viewportHeightPx / contentHeightPx) * trackH).coerceIn(24f, trackH * 0.7f)
+                    val scrollFrac = (scrollOffsetPx / maxScrollPx).coerceIn(0f, 1f)
+                    val thumbOffsetY = ((trackH - thumbH) * scrollFrac).roundToInt()
 
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                    ) {
-                        Layout(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = if (maxScrollPx > 1f) 8.dp else 0.dp)
-                                .clipToBounds(),
-                            content = {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                                    content = infoContent
-                                )
-                            }
-                        ) { measurables, constraints ->
-                            val childMaxW = constraints.maxWidth
-                            val placeable = measurables.first().measure(
-                                Constraints(
-                                    minWidth = childMaxW,
-                                    maxWidth = childMaxW,
-                                    minHeight = 0,
-                                    maxHeight = Constraints.Infinity
-                                )
-                            )
-                            val viewportH = if (constraints.hasBoundedHeight) {
-                                placeable.height.coerceAtMost(constraints.maxHeight)
-                            } else {
-                                placeable.height
-                            }
-                            val nextMaxScroll = (placeable.height - viewportH).coerceAtLeast(0).toFloat()
-                            if (maxScrollPx != nextMaxScroll) {
-                                maxScrollPx = nextMaxScroll
-                            }
-                            if (viewportHeightPx != viewportH.toFloat()) {
-                                viewportHeightPx = viewportH.toFloat()
-                            }
-                            if (contentHeightPx != placeable.height.toFloat()) {
-                                contentHeightPx = placeable.height.toFloat()
-                            }
-                            if (scrollOffsetPx > nextMaxScroll) {
-                                scrollOffsetPx = nextMaxScroll
-                            }
-                            val drawOffsetY = -scrollOffsetPx.roundToInt().coerceIn(0, nextMaxScroll.roundToInt())
-                            layout(childMaxW, viewportH) {
-                                placeable.placeRelative(0, drawOffsetY)
-                            }
-                        }
-
-                        // Visual scroll thumb indicator on the right edge when content scrolls
-                        if (maxScrollPx > 1f && viewportHeightPx > 0f && contentHeightPx > viewportHeightPx) {
-                            val trackH = viewportHeightPx
-                            val thumbH = ((viewportHeightPx / contentHeightPx) * trackH).coerceIn(28f, trackH * 0.7f)
-                            val scrollFrac = (scrollOffsetPx / maxScrollPx).coerceIn(0f, 1f)
-                            val thumbOffsetY = ((trackH - thumbH) * scrollFrac).roundToInt()
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .width(3.dp)
-                                    .height(with(density) { trackH.toDp() })
-                                    .clip(RoundedCornerShape(50))
-                                    .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.14f))
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .offset { IntOffset(0, thumbOffsetY) }
-                                        .fillMaxWidth()
-                                        .height(with(density) { thumbH.toDp() })
-                                        .clip(RoundedCornerShape(50))
-                                        .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.75f))
-                                )
-                            }
-                        }
-                    }
+                            .align(Alignment.TopEnd)
+                            .offset { IntOffset(0, thumbOffsetY) }
+                            .width(3.dp)
+                            .height(with(density) { thumbH.toDp() })
+                            .clip(RoundedCornerShape(50))
+                            .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.65f))
+                    )
                 }
             }
         }
@@ -724,108 +624,54 @@ fun FloatingPassThroughInfoContainer(
 fun FloatingInfoItemRow(
     label: String,
     value: String,
-    icon: ImageVector? = null,
-    subtitle: String? = null,
-    statusBadge: String? = null,
-    statusPositive: Boolean = true
+    statusPositive: Boolean? = null
 ) {
-    val rowBg = if (FrameScopeColors.IsDark) {
-        Color.White.copy(alpha = 0.06f)
-    } else {
-        Color.White.copy(alpha = 0.52f)
-    }
-    val rowBorder = if (FrameScopeColors.IsDark) {
-        Color.White.copy(alpha = 0.12f)
-    } else {
-        FrameScopeColors.SelectionBlue.copy(alpha = 0.16f)
+    val isDark = FrameScopeColors.IsDark
+    val haloShadow = androidx.compose.ui.graphics.Shadow(
+        color = if (isDark) Color(0xF0000000) else Color(0xFAFFFFFF),
+        offset = Offset.Zero,
+        blurRadius = 12f
+    )
+    val labelColor = if (isDark) Color(0xFFD6E4FF) else Color(0xFF1E3A8A)
+    val valueColor = when (statusPositive) {
+        true -> if (isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+        false -> if (isDark) Color(0xFFFB7185) else Color(0xFFB91C1C)
+        null -> if (isDark) Color.White else Color(0xFF0A0F1A)
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(rowBg)
-            .border(1.dp, rowBorder, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(FrameScopeColors.SelectionBlueTint),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = FrameScopeColors.SelectionBlue,
-                    modifier = Modifier.size(15.dp)
+    val lineText = androidx.compose.ui.text.buildAnnotatedString {
+        if (label.isNotBlank()) {
+            pushStyle(
+                androidx.compose.ui.text.SpanStyle(
+                    color = labelColor,
+                    fontWeight = FontWeight.Bold
                 )
-            }
-        }
-
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(1.5.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = FrameScopeColors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    fontFamily = FontFamily.Default,
-                    fontFeatureSettings = "tnum",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = FrameScopeColors.TextPrimary
+            append("$label: ")
+            pop()
+        }
+        pushStyle(
+            androidx.compose.ui.text.SpanStyle(
+                color = valueColor,
+                fontWeight = FontWeight.ExtraBold
             )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.5.sp),
-                    color = FrameScopeColors.TextMuted
-                )
-            }
-        }
-
-        if (!statusBadge.isNullOrBlank()) {
-            val badgeBg = if (statusPositive) FrameScopeColors.ReadyGreenBg else FrameScopeColors.SpecRedContainer
-            val badgeBorder = if (statusPositive) {
-                FrameScopeColors.ReadyGreen.copy(alpha = 0.45f)
-            } else {
-                FrameScopeColors.SpecRedBorder
-            }
-            val badgeFg = if (statusPositive) FrameScopeColors.ReadyGreen else FrameScopeColors.SpecRedText
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(badgeBg)
-                    .border(1.dp, badgeBorder, RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = statusBadge,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = badgeFg,
-                    maxLines = 1
-                )
-            }
-        }
+        )
+        append(value)
+        pop()
     }
+
+    Text(
+        text = lineText,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = com.example.framescope.ui.theme.OutfitFontFamily,
+            fontFeatureSettings = "tnum",
+            fontSize = 15.5.sp,
+            lineHeight = 21.sp,
+            fontWeight = FontWeight.Bold,
+            shadow = haloShadow
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
 }
+
 

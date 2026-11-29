@@ -52,24 +52,17 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
-import android.media.MediaFormat
 import android.text.format.DateFormat
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
@@ -334,13 +327,8 @@ fun CropToolScreen(
     AeroGlassBackground {
         FloatingPassThroughInfoContainer(
             visible = showMediaInfoOverlay && isWorkspaceEditingVisible && state.media != null,
-            overlayTitle = if (state.media?.mediaType == CropMediaType.VIDEO) {
-                "Video & Pipeline Info"
-            } else {
-                "Image & Pipeline Info"
-            },
             overlayTestTag = "crop_media_info_overlay",
-            overlayPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 86.dp, bottom = 20.dp),
+            overlayPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 86.dp, bottom = 20.dp),
             overlayAlignment = Alignment.Center,
             maxOverlayHeightFraction = 0.68f,
             infoContent = {
@@ -1893,20 +1881,9 @@ private fun CropMediaInfoOverlayContent(
     val pipeline = state.pipelineSupport
     if (pipeline != null) {
         val hasAnyHw = pipeline.isHardwareDecoder || pipeline.isHardwareEncoder
-        val hwDetail = buildList {
-            pipeline.decoderName?.let { add("Decoder: $it") }
-            pipeline.encoderName?.let { add("Encoder: $it") }
-        }.joinToString(" • ").ifBlank { null }
         FloatingInfoItemRow(
-            label = "Codec Pipeline",
-            value = pipeline.statusText.removePrefix("✓ ").trim(),
-            subtitle = hwDetail,
-            icon = Icons.Rounded.Memory,
-            statusBadge = when {
-                pipeline.isHardwareDecoder && pipeline.isHardwareEncoder -> "✓ Hardware"
-                hasAnyHw -> "✓ Hybrid"
-                else -> "Software"
-            },
+            label = "Codec",
+            value = pipeline.statusText.trim(),
             statusPositive = hasAnyHw
         )
     }
@@ -1917,123 +1894,85 @@ private fun CropMediaInfoOverlayContent(
         val isOrigMp4 = mp4Option?.isOriginal == true ||
             media.extension.equals("mp4", ignoreCase = true) ||
             media.extension.equals("m4v", ignoreCase = true)
-        val formatDetail = if (isOrigMp4) {
-            "MP4 (Original Format)"
+        val formatPrefix = if (formatSupport.isSupported) "✓ " else "✕ "
+        val formatText = if (isOrigMp4) {
+            "${formatPrefix}MP4 (Original)"
         } else {
-            "${media.extension.uppercase(Locale.US).ifBlank { "Video" }} → MP4"
+            "${formatPrefix}${media.extension.uppercase(Locale.US).ifBlank { "Video" }} → MP4"
         }
         FloatingInfoItemRow(
-            label = "Export Format & Container",
-            value = formatDetail,
-            subtitle = "Container MIME: ${media.mimeType}${media.sourceVideoMime?.let { " • Track: $it" } ?: ""}",
-            icon = Icons.Rounded.Movie,
-            statusBadge = if (formatSupport.isSupported) "✓ Supported" else "Unsupported",
+            label = "Format",
+            value = formatText,
             statusPositive = formatSupport.isSupported
         )
 
         val origBps = media.originalBitrateBps
-        val bitrateValue = if (origBps != null && origBps > 0L) {
-            val mbps = origBps / 1_000_000.0
-            val kbps = (origBps / 1_000L).coerceAtLeast(1L)
-            String.format(Locale.getDefault(), "%.2f Mbps (%d kbps)", mbps, kbps)
-        } else {
-            "Auto (Original Preservation)"
-        }
         val origBitrateSupport = state.bitrateModeSupport[VideoBitrateMode.ORIGINAL_PRESERVATION]
             ?: OptionSupportInfo(isSupported = true)
+        val bitratePrefix = if (origBitrateSupport.isSupported) "✓ " else ""
+        val bitrateValue = if (origBps != null && origBps > 0L) {
+            String.format(Locale.getDefault(), "%s%.1f Mbps (Original)", bitratePrefix, origBps / 1_000_000.0)
+        } else {
+            "${bitratePrefix}Auto (Original)"
+        }
         FloatingInfoItemRow(
-            label = "Video Bitrate",
+            label = "Bitrate",
             value = bitrateValue,
-            subtitle = "Original Bitrate Preservation",
-            icon = Icons.Rounded.Tune,
-            statusBadge = if (origBitrateSupport.isSupported) "✓ Supported" else "Limited",
             statusPositive = origBitrateSupport.isSupported
         )
     } else {
         val selectedImg = state.selectedImageFormat ?: media.imageExportOptions.firstOrNull()
         val imgSupport = selectedImg?.supportInfo ?: OptionSupportInfo(isSupported = true)
+        val prefix = if (imgSupport.isSupported) "✓ " else ""
         FloatingInfoItemRow(
-            label = "Image Format",
-            value = "${selectedImg?.label ?: media.extension.uppercase(Locale.US)} (Source: ${media.extension.uppercase(Locale.US)})",
-            subtitle = "${media.mimeType} • ${if (media.hasAlpha) "Alpha transparency supported" else "Opaque"}",
-            icon = Icons.Rounded.Movie,
-            statusBadge = if (imgSupport.isSupported) "✓ Supported" else "Fallback",
+            label = "Format",
+            value = "$prefix${selectedImg?.label ?: media.extension.uppercase(Locale.US)}",
             statusPositive = imgSupport.isSupported
         )
     }
 
-    val resSubtitle = buildString {
-        if (media.rotationDegrees != 0) {
-            append("Raw: ${media.rawWidth}×${media.rawHeight} (${media.rotationDegrees}° rotated) • ")
-        }
-        append("Crop Output: ${state.outputWidth}×${state.outputHeight}")
-    }
     FloatingInfoItemRow(
         label = "Resolution",
-        value = "${media.displayWidth} × ${media.displayHeight}",
-        subtitle = resSubtitle,
-        icon = Icons.Rounded.AspectRatio
+        value = "${media.displayWidth} × ${media.displayHeight} (Crop ${state.outputWidth} × ${state.outputHeight})"
     )
 
     FloatingInfoItemRow(
-        label = "Total File Size",
-        value = formatMediaFileSize(media.fileSizeBytes),
-        subtitle = media.displayName,
-        icon = Icons.Rounded.Storage
+        label = "File Size",
+        value = formatMediaFileSize(media.fileSizeBytes)
     )
 
     if (media.mediaType == CropMediaType.VIDEO) {
         val chCount = media.audioChannelCount
-        val audioTitle = when {
-            media.audioMime == null && (chCount == null || chCount == 0) -> "No audio track"
-            chCount == 1 -> "Mono (1 Channel)"
-            chCount == 2 -> "Stereo (2 Channels)"
-            chCount != null && chCount > 2 -> "$chCount Channels"
-            else -> "Audio Present"
+        val audioChannelText = when {
+            media.audioMime == null && (chCount == null || chCount == 0) -> "No Audio"
+            chCount == 1 -> "Mono"
+            chCount == 2 -> "Stereo"
+            chCount != null && chCount > 2 -> "${chCount}ch"
+            else -> "Audio"
         }
-        val audioDetails = buildList {
-            media.audioSampleRateHz?.let { sr ->
-                add(String.format(Locale.getDefault(), "%.1f kHz", sr / 1000.0))
-            }
-            media.audioMime?.let { mime ->
-                add(formatFriendlyAudioMime(mime))
-            }
-            media.audioBitrateBps?.let { bps ->
-                add("${(bps / 1_000L).coerceAtLeast(1L)} kbps")
-            }
-        }.joinToString(" • ").ifBlank { null }
-
+        val audioFreq = media.audioSampleRateHz?.let { sr ->
+            String.format(Locale.getDefault(), "%.1f kHz", sr / 1000.0)
+        }
         FloatingInfoItemRow(
-            label = "Audio Channel Layout",
-            value = audioTitle,
-            subtitle = audioDetails,
-            icon = Icons.Rounded.Audiotrack
+            label = "Audio",
+            value = listOfNotNull(audioChannelText, audioFreq).joinToString(" • ")
         )
 
-        val colorDetails = listOfNotNull(
-            formatColorStandardLabel(media.colorStandard),
-            formatColorRangeLabel(media.colorRange),
-            formatColorTransferLabel(media.colorTransfer)
-        ).joinToString(" • ").ifBlank { null }
         FloatingInfoItemRow(
-            label = "Frame Rate & Duration",
-            value = "${media.fps} fps • ${formatTimelineMs(media.durationMs)}",
-            subtitle = colorDetails,
-            icon = Icons.Rounded.Speed
+            label = "FPS & Duration",
+            value = "${media.fps} fps • ${formatTimelineMs(media.durationMs)}"
         )
     }
 
-    val originBase = media.sourceOriginLabel ?: "Gallery / Media Library"
+    val originBase = media.sourceOriginLabel ?: "Gallery"
     val originValue = if (state.currentLocalCopyPath != null) {
         "$originBase (App Copy)"
     } else {
         originBase
     }
     FloatingInfoItemRow(
-        label = "Source / Download Location",
-        value = originValue,
-        subtitle = state.currentSourceUriString ?: media.uri.toString(),
-        icon = Icons.Rounded.FolderOpen
+        label = "Source",
+        value = originValue
     )
 }
 
@@ -2049,37 +1988,6 @@ private fun formatMediaFileSize(bytes: Long?): String {
         kb >= 1.0 -> String.format(locale, "%.1f KB", kb)
         else -> "$bytes B"
     }
-}
-
-private fun formatFriendlyAudioMime(mime: String): String {
-    return when {
-        mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "AAC ($mime)"
-        mime.contains("opus", ignoreCase = true) -> "Opus ($mime)"
-        mime.contains("vorbis", ignoreCase = true) -> "Vorbis ($mime)"
-        mime.contains("mpeg", ignoreCase = true) -> "MP3 ($mime)"
-        mime.contains("flac", ignoreCase = true) -> "FLAC ($mime)"
-        else -> mime
-    }
-}
-
-private fun formatColorStandardLabel(standard: Int?): String? = when (standard) {
-    MediaFormat.COLOR_STANDARD_BT709 -> "BT.709"
-    MediaFormat.COLOR_STANDARD_BT601_PAL, MediaFormat.COLOR_STANDARD_BT601_NTSC -> "BT.601"
-    MediaFormat.COLOR_STANDARD_BT2020 -> "BT.2020"
-    else -> null
-}
-
-private fun formatColorRangeLabel(range: Int?): String? = when (range) {
-    MediaFormat.COLOR_RANGE_LIMITED -> "Limited Range"
-    MediaFormat.COLOR_RANGE_FULL -> "Full Range"
-    else -> null
-}
-
-private fun formatColorTransferLabel(transfer: Int?): String? = when (transfer) {
-    MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "SDR"
-    MediaFormat.COLOR_TRANSFER_HLG -> "HLG HDR"
-    MediaFormat.COLOR_TRANSFER_ST2084 -> "PQ HDR10"
-    else -> null
 }
 
 private fun launchShareSheet(
