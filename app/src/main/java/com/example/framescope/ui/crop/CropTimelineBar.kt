@@ -1,10 +1,8 @@
 package com.example.framescope.ui.crop
 
 import android.graphics.Bitmap
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,30 +14,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -54,36 +43,47 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.framescope.crop.CropMediaType
-import com.example.framescope.crop.PipOverlayTrack
 import com.example.framescope.crop.TimelineSegment
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.theme.FrameScopeColors
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+private enum class TimelineTouchMode {
+    SCRUB_OR_TAP,
+    TRIM_LEFT_HANDLE,
+    TRIM_RIGHT_HANDLE,
+    PINCH_ZOOM
+}
+
 private data class SplitGapSelection(
-    val trackId: String,
     val leftSegId: String,
-    val rightSegId: String
+    val rightSegId: String,
+    val anchorX: Float
 )
 
 @Composable
@@ -93,28 +93,23 @@ internal fun CropTimelineBar(
     trimStartMs: Long,
     trimEndMs: Long,
     currentPositionMs: Long,
-    mainMediaType: CropMediaType,
     mainSegments: List<TimelineSegment>,
     mainThumbnails: List<Bitmap>,
-    pipTracks: List<PipOverlayTrack>,
-    selectedTrackId: String,
     selectedSegmentId: String?,
-    selectedTrackVolume: Float,
     timelineZoomDpPerSec: Float,
     onScrubStart: () -> Unit,
     onScrubTo: (Long) -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long, Boolean) -> Unit,
     onTrimRangeChanged: (Long, Long) -> Unit,
+    onUpdateSegmentBounds: (String, Long, Long, Long) -> Unit,
+    onEndSegmentTrim: () -> Unit,
     onTimelineZoomChanged: (Float) -> Unit,
-    onSelectTrackAndSegment: (String, String?) -> Unit,
+    onSelectSegment: (String) -> Unit,
     onSplitAtPlayhead: () -> Unit,
-    onDeleteSegment: (String, String) -> Unit,
+    onDeleteSegment: (String) -> Unit,
     onDeleteSelected: () -> Unit,
-    onMergeSegments: (String, String, String) -> Unit,
-    onSelectedVolumeChanged: (Float) -> Unit,
-    onResetSelectedTrack: () -> Unit,
-    onPipStartMoved: (String, Long) -> Unit
+    onMergeSegments: (String, String) -> Unit
 ) {
     val safeSourceDur = sourceDurationMs.coerceAtLeast(1L)
     val safeTotalDur = totalTimelineDurationMs.coerceAtLeast(1L)
@@ -125,7 +120,6 @@ internal fun CropTimelineBar(
     val safePos = currentPositionMs.coerceIn(0L, safeTotalDur)
 
     var editingBound by remember { mutableStateOf<TrimTimeBound?>(null) }
-    var isVolumeExpanded by remember { mutableStateOf(false) }
     var openGapMenu by remember { mutableStateOf<SplitGapSelection?>(null) }
 
     editingBound?.let { bound ->
@@ -151,17 +145,36 @@ internal fun CropTimelineBar(
         )
     }
 
+    val thumbImages: List<ImageBitmap> = remember(mainThumbnails) {
+        mainThumbnails.mapNotNull { bmp ->
+            if (!bmp.isRecycled) runCatching { bmp.asImageBitmap() }.getOrNull() else null
+        }
+    }
+
     val density = LocalDensity.current
-    val pxPerSec = with(density) { timelineZoomDpPerSec.coerceIn(14f, 180f).dp.toPx() }
-    val pxPerMs = (pxPerSec / 1_000f).coerceAtLeast(0.005f)
+    val minZoomDpPerSec = remember(safeSourceDur) {
+        val durSec = (safeSourceDur / 1_000f).coerceAtLeast(1f)
+        (260f / durSec).coerceIn(2f, 14f)
+    }
+    val maxZoomDpPerSec = 240f
+    val clampedZoomDp = timelineZoomDpPerSec.coerceIn(minZoomDpPerSec, maxZoomDpPerSec)
+    val pxPerSec = with(density) { clampedZoomDp.dp.toPx() }.coerceAtLeast(4f)
+    val pxPerMs = (pxPerSec / 1_000f).coerceAtLeast(0.002f)
+
+    val handleHitPx = with(density) { 24.dp.toPx() }
+    val seamHitPx = with(density) { 16.dp.toPx() }
     val tapSlopPx = with(density) { 8.dp.toPx() }
 
     val latestPos by rememberUpdatedState(safePos)
     val latestTotalDur by rememberUpdatedState(safeTotalDur)
+    val latestSourceDur by rememberUpdatedState(safeSourceDur)
     val latestPxPerMs by rememberUpdatedState(pxPerMs)
-    val latestZoomDp by rememberUpdatedState(timelineZoomDpPerSec)
+    val latestZoomDp by rememberUpdatedState(clampedZoomDp)
+    val latestMinZoomDp by rememberUpdatedState(minZoomDpPerSec)
+    val latestSegments by rememberUpdatedState(mainSegments)
+    val latestSelectedSegId by rememberUpdatedState(selectedSegmentId)
 
-    val zoomMultiplier = (timelineZoomDpPerSec / 38f).coerceIn(0.35f, 4.8f)
+    val zoomMultiplier = (clampedZoomDp / 38f).coerceIn(0.05f, 6.5f)
 
     NeumorphicGlassCard(
         modifier = Modifier.testTag("crop_video_timeline_card"),
@@ -180,46 +193,37 @@ internal fun CropTimelineBar(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (mainMediaType == CropMediaType.VIDEO) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = FrameScopeColors.InnerSurface,
-                        border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { editingBound = TrimTimeBound.START }
-                            .testTag("trim_start_button")
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = FrameScopeColors.InnerSurface,
+                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { editingBound = TrimTimeBound.START }
+                        .testTag("trim_start_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Start ${formatTimelineMs(safeStart)}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Default,
-                                    fontFeatureSettings = "tnum",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = FrameScopeColors.TextPrimary
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit start time",
-                                tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
+                        Text(
+                            text = "Start ${formatTimelineMs(safeStart)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Default,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = FrameScopeColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit start time",
+                            tint = FrameScopeColors.SelectionBlue,
+                            modifier = Modifier.size(11.dp)
+                        )
                     }
-                } else {
-                    Text(
-                        text = "Main",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = FrameScopeColors.TextSecondary,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
                 }
 
                 Row(
@@ -242,8 +246,8 @@ internal fun CropTimelineBar(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .clickable {
-                                val nextDp = if (timelineZoomDpPerSec < 55f) 76f else 38f
-                                onTimelineZoomChanged(nextDp)
+                                val nextDp = if (clampedZoomDp < 60f) 76f else 38f
+                                onTimelineZoomChanged(nextDp.coerceIn(minZoomDpPerSec, maxZoomDpPerSec))
                             }
                             .testTag("timeline_zoom_badge")
                     ) {
@@ -261,75 +265,113 @@ internal fun CropTimelineBar(
                     }
                 }
 
-                if (mainMediaType == CropMediaType.VIDEO) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = FrameScopeColors.InnerSurface,
-                        border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { editingBound = TrimTimeBound.END }
-                            .testTag("trim_end_button")
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = FrameScopeColors.InnerSurface,
+                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { editingBound = TrimTimeBound.END }
+                        .testTag("trim_end_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "End ${formatTimelineMs(safeEnd)}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Default,
-                                    fontFeatureSettings = "tnum",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = FrameScopeColors.TextPrimary
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit end time",
-                                tint = FrameScopeColors.SelectionBlue,
-                                modifier = Modifier.size(11.dp)
-                            )
-                        }
+                        Text(
+                            text = "End ${formatTimelineMs(safeEnd)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Default,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = FrameScopeColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit end time",
+                            tint = FrameScopeColors.SelectionBlue,
+                            modifier = Modifier.size(11.dp)
+                        )
                     }
-                } else {
-                    Text(
-                        text = "${pipTracks.size} PIP",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = FrameScopeColors.SelectionBlue,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
                 }
             }
 
-            // Scrollable Multi-Track Thumbnail Filmstrip Viewport with Fixed Center Playhead Needle
-            val trackRowHeightDp = 46.dp
-            val pipRowHeightDp = 38.dp
-            val rulerHeightDp = 16.dp
-            val trackSpacingDp = 6.dp
-            val viewportHeightDp = rulerHeightDp + trackRowHeightDp +
-                if (pipTracks.isNotEmpty()) {
-                    (pipRowHeightDp + trackSpacingDp) * pipTracks.size.coerceAtMost(3)
-                } else {
-                    0.dp
-                } + 8.dp
+            // Viewport-culled Canvas Filmstrip Timeline:
+            // Fixed Center Playhead Needle + 2-Finger Pinch Zoom (zero Constraints overflow) +
+            // Draggable Left/Right Segment Trim Handles + Split Seams + Live Scrubbing
+            val selectionBlue = FrameScopeColors.SelectionBlue
+            val rulerTickColor = Color.White.copy(alpha = 0.28f)
+            val gapWidthPx = with(density) { 8.dp.toPx() }
+            val handleWidthPx = with(density) { 11.dp.toPx() }
 
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(viewportHeightDp)
+                    .height(74.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(Color(0xFF0A0E16))
                     .border(1.dp, FrameScopeColors.BorderSubtle, RoundedCornerShape(12.dp))
                     .clipToBounds()
                     .testTag("crop_video_timeline")
-                    .pointerInput(mainSegments.size, pipTracks.size) {
+                    .pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            var didDrag = false
-                            var dragPosMs = latestPos.toDouble()
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+
+                            val viewportW = size.width.toFloat().coerceAtLeast(1f)
+                            val centerX = viewportW * 0.5f
+                            val curPxPerMs = latestPxPerMs
+                            val curPos = latestPos
+                            val playheadOffsetPx = centerX - curPos * curPxPerMs
+                            val segs = latestSegments
+                            val selSegId = latestSelectedSegId ?: segs.firstOrNull()?.id
+
+                            // Compute segment screen intervals for hit-testing handles & taps
+                            data class SegLayout(
+                                val index: Int,
+                                val seg: TimelineSegment,
+                                val timelineStartMs: Long,
+                                val leftPx: Float,
+                                val rightPx: Float
+                            )
+
+                            val layouts = buildList {
+                                var accMs = 0L
+                                segs.forEachIndexed { idx, s ->
+                                    val lPx = playheadOffsetPx + accMs * curPxPerMs +
+                                        (if (idx > 0) gapWidthPx * 0.5f else 0f)
+                                    val rPx = playheadOffsetPx + (accMs + s.durationMs) * curPxPerMs -
+                                        (if (idx < segs.lastIndex) gapWidthPx * 0.5f else 0f)
+                                    add(SegLayout(idx, s, accMs, lPx, rPx))
+                                    accMs += s.durationMs
+                                }
+                            }
+
+                            val selLayout = layouts.firstOrNull { it.seg.id == selSegId } ?: layouts.firstOrNull()
+                            var touchMode = TimelineTouchMode.SCRUB_OR_TAP
+                            if (selLayout != null) {
+                                val distLeft = abs(down.position.x - selLayout.leftPx)
+                                val distRight = abs(down.position.x - selLayout.rightPx)
+                                when {
+                                    distLeft <= handleHitPx && distLeft <= distRight -> {
+                                        touchMode = TimelineTouchMode.TRIM_LEFT_HANDLE
+                                    }
+                                    distRight <= handleHitPx -> {
+                                        touchMode = TimelineTouchMode.TRIM_RIGHT_HANDLE
+                                    }
+                                }
+                            }
+
+                            val trimTargetSeg = selLayout?.seg
+                            val trimInitialStart = trimTargetSeg?.sourceStartMs ?: 0L
+                            val trimInitialEnd = trimTargetSeg?.sourceEndMs ?: latestSourceDur
+                            var trimAccDx = 0f
+
+                            var totalMove = 0f
+                            var dragPosMs = curPos.toDouble()
                             var scrubbingStarted = false
 
                             try {
@@ -339,31 +381,117 @@ internal fun CropTimelineBar(
                                     if (pressed.isEmpty()) break
 
                                     if (pressed.size >= 2) {
+                                        // Any time 2 fingers are down, smoothly pinch-zoom timeline (never crashes!)
+                                        if (touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE ||
+                                            touchMode == TimelineTouchMode.TRIM_RIGHT_HANDLE
+                                        ) {
+                                            onEndSegmentTrim()
+                                        }
+                                        touchMode = TimelineTouchMode.PINCH_ZOOM
                                         val zoomDelta = event.calculateZoom()
-                                        if (zoomDelta.isFinite() && abs(zoomDelta - 1f) > 0.004f) {
-                                            didDrag = true
-                                            onTimelineZoomChanged((latestZoomDp * zoomDelta).coerceIn(14f, 180f))
+                                        if (zoomDelta.isFinite() && zoomDelta > 0.25f && zoomDelta < 4f && abs(zoomDelta - 1f) > 0.002f) {
+                                            val nextDp = (latestZoomDp * zoomDelta)
+                                                .coerceIn(latestMinZoomDp, maxZoomDpPerSec)
+                                            onTimelineZoomChanged(nextDp)
                                         }
                                         pressed.forEach { it.consume() }
-                                    } else {
-                                        val primary = pressed.first()
-                                        val delta = primary.positionChange()
-                                        if (abs(delta.x) > 0.1f) {
-                                            if (!scrubbingStarted && abs(delta.x) > 0.5f) {
-                                                scrubbingStarted = true
-                                                onScrubStart()
+                                        continue
+                                    }
+
+                                    if (touchMode == TimelineTouchMode.PINCH_ZOOM) {
+                                        pressed.forEach { it.consume() }
+                                        continue
+                                    }
+
+                                    val primary = pressed.first()
+                                    val delta = primary.positionChange()
+                                    totalMove += abs(delta.x) + abs(delta.y)
+
+                                    when (touchMode) {
+                                        TimelineTouchMode.TRIM_LEFT_HANDLE -> {
+                                            if (abs(delta.x) > 0.05f && trimTargetSeg != null) {
+                                                primary.consume()
+                                                trimAccDx += delta.x
+                                                val deltaMs = (trimAccDx / curPxPerMs).roundToLong()
+                                                val nextStart = trimInitialStart + deltaMs
+                                                onUpdateSegmentBounds(
+                                                    trimTargetSeg.id,
+                                                    nextStart,
+                                                    trimInitialEnd,
+                                                    nextStart
+                                                )
                                             }
-                                            didDrag = true
-                                            primary.consume()
-                                            val deltaMs = -(delta.x / latestPxPerMs)
-                                            dragPosMs = (dragPosMs + deltaMs)
-                                                .coerceIn(0.0, latestTotalDur.toDouble())
-                                            onScrubTo(dragPosMs.roundToLong())
+                                        }
+
+                                        TimelineTouchMode.TRIM_RIGHT_HANDLE -> {
+                                            if (abs(delta.x) > 0.05f && trimTargetSeg != null) {
+                                                primary.consume()
+                                                trimAccDx += delta.x
+                                                val deltaMs = (trimAccDx / curPxPerMs).roundToLong()
+                                                val nextEnd = trimInitialEnd + deltaMs
+                                                onUpdateSegmentBounds(
+                                                    trimTargetSeg.id,
+                                                    trimInitialStart,
+                                                    nextEnd,
+                                                    nextEnd
+                                                )
+                                            }
+                                        }
+
+                                        TimelineTouchMode.SCRUB_OR_TAP -> {
+                                            if (abs(delta.x) > 0.15f) {
+                                                if (!scrubbingStarted && totalMove > tapSlopPx * 0.5f) {
+                                                    scrubbingStarted = true
+                                                    onScrubStart()
+                                                }
+                                                if (scrubbingStarted) {
+                                                    primary.consume()
+                                                    val deltaMs = -(delta.x / latestPxPerMs)
+                                                    dragPosMs = (dragPosMs + deltaMs)
+                                                        .coerceIn(0.0, latestTotalDur.toDouble())
+                                                    onScrubTo(dragPosMs.roundToLong())
+                                                }
+                                            }
+                                        }
+
+                                        TimelineTouchMode.PINCH_ZOOM -> Unit
+                                    }
+                                }
+
+                                // Handle clean tap (select segment or open split seam menu)
+                                if (touchMode == TimelineTouchMode.SCRUB_OR_TAP &&
+                                    !scrubbingStarted &&
+                                    totalMove <= tapSlopPx
+                                ) {
+                                    val tapX = down.position.x
+                                    // First check split seams between adjacent segments
+                                    var tappedGap: SplitGapSelection? = null
+                                    for (i in 0 until layouts.lastIndex) {
+                                        val seamCenter = (layouts[i].rightPx + layouts[i + 1].leftPx) * 0.5f
+                                        if (abs(tapX - seamCenter) <= seamHitPx) {
+                                            tappedGap = SplitGapSelection(
+                                                leftSegId = layouts[i].seg.id,
+                                                rightSegId = layouts[i + 1].seg.id,
+                                                anchorX = seamCenter
+                                            )
+                                            break
+                                        }
+                                    }
+                                    if (tappedGap != null) {
+                                        openGapMenu = tappedGap
+                                    } else {
+                                        val hitSeg = layouts.firstOrNull { tapX in it.leftPx..it.rightPx }
+                                        if (hitSeg != null) {
+                                            onSelectSegment(hitSeg.seg.id)
                                         }
                                     }
                                 }
                             } finally {
-                                if (scrubbingStarted || didDrag) {
+                                if (touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE ||
+                                    touchMode == TimelineTouchMode.TRIM_RIGHT_HANDLE
+                                ) {
+                                    onEndSegmentTrim()
+                                } else if (scrubbingStarted) {
                                     onScrubEnd()
                                 }
                             }
@@ -371,217 +499,251 @@ internal fun CropTimelineBar(
                     }
             ) {
                 val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-                val centerX = viewportWidthPx * 0.5f
-                val playheadOffsetPx = centerX - (safePos * pxPerMs)
 
-                // 1. Time Ruler Ticks
-                val stepMs = when {
-                    pxPerSec >= 110f -> 500L
-                    pxPerSec >= 55f -> 1_000L
-                    pxPerSec >= 26f -> 2_000L
-                    else -> 5_000L
-                }
-                val rulerTickColor = Color.White.copy(alpha = 0.28f)
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(rulerHeightDp)
-                ) {
-                    var t = 0L
-                    while (t <= safeTotalDur) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val centerX = size.width * 0.5f
+                    val playheadOffsetPx = centerX - (safePos * pxPerMs)
+                    val rulerH = 16.dp.toPx()
+                    val trackTop = rulerH + 3.dp.toPx()
+                    val trackBottom = size.height - 5.dp.toPx()
+                    val trackH = (trackBottom - trackTop).coerceAtLeast(12f)
+
+                    // 1. Time Ruler Ticks (only visible range in viewport)
+                    val stepMs = when {
+                        pxPerSec >= 110f -> 500L
+                        pxPerSec >= 55f -> 1_000L
+                        pxPerSec >= 22f -> 2_000L
+                        pxPerSec >= 8f -> 5_000L
+                        else -> 15_000L
+                    }
+                    val visibleStartMs = ((0f - playheadOffsetPx) / pxPerMs).toLong().coerceAtLeast(0L)
+                    val visibleEndMs = ((size.width - playheadOffsetPx) / pxPerMs).toLong().coerceAtMost(safeTotalDur)
+                    val firstTick = (visibleStartMs / stepMs) * stepMs
+                    var t = firstTick
+                    while (t <= visibleEndMs + stepMs) {
                         val x = playheadOffsetPx + t * pxPerMs
-                        if (x in -10f..(size.width + 10f)) {
+                        if (x in -4f..(size.width + 4f)) {
                             val isMajor = (t % (stepMs * 2L) == 0L)
                             drawLine(
                                 color = rulerTickColor,
                                 start = Offset(x, if (isMajor) 2.dp.toPx() else 6.dp.toPx()),
-                                end = Offset(x, size.height),
+                                end = Offset(x, rulerH),
                                 strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
                             )
                         }
                         t += stepMs
                     }
-                }
 
-                // 2. Track Rows (Main on top, PIP tracks stacked cleanly below)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = rulerHeightDp + 2.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(trackSpacingDp)
-                ) {
-                    // Main Track Row
-                    TimelineTrackRow(
-                        trackId = MAIN_TRACK_ID,
-                        label = if (mainMediaType == CropMediaType.VIDEO) "Main" else "Photo",
-                        timelineStartMs = 0L,
-                        segments = mainSegments,
-                        thumbnails = mainThumbnails,
-                        sourceDurationMs = safeSourceDur,
-                        playheadOffsetPx = playheadOffsetPx,
-                        pxPerMs = pxPerMs,
-                        rowHeightDp = trackRowHeightDp,
-                        isTrackSelected = selectedTrackId == MAIN_TRACK_ID,
-                        selectedSegmentId = selectedSegmentId,
-                        openGapMenu = openGapMenu,
-                        onSelectSegment = { segId -> onSelectTrackAndSegment(MAIN_TRACK_ID, segId) },
-                        onOpenGapMenu = { leftId, rightId ->
-                            openGapMenu = SplitGapSelection(MAIN_TRACK_ID, leftId, rightId)
-                        },
-                        onDismissGapMenu = { openGapMenu = null },
-                        onDeleteSegment = onDeleteSegment,
-                        onMergeSegments = onMergeSegments
-                    )
+                    // 2. Segments (viewport-culled thumbnails + borders + trim handles)
+                    val selId = selectedSegmentId ?: mainSegments.firstOrNull()?.id
+                    val tileWidthPx = (trackH * 1.1f).coerceAtLeast(28f)
+                    var accMs = 0L
 
-                    // Stacked PIP Track Rows
-                    pipTracks.forEachIndexed { idx, pip ->
-                        TimelineTrackRow(
-                            trackId = pip.id,
-                            label = "PIP ${idx + 1}",
-                            timelineStartMs = pip.timelineStartMs,
-                            segments = pip.segments,
-                            thumbnails = pip.thumbnails,
-                            sourceDurationMs = pip.media.durationMs.coerceAtLeast(pip.totalDurationMs),
-                            playheadOffsetPx = playheadOffsetPx,
-                            pxPerMs = pxPerMs,
-                            rowHeightDp = pipRowHeightDp,
-                            isTrackSelected = selectedTrackId == pip.id,
-                            selectedSegmentId = selectedSegmentId,
-                            openGapMenu = openGapMenu,
-                            onSelectSegment = { segId -> onSelectTrackAndSegment(pip.id, segId) },
-                            onOpenGapMenu = { leftId, rightId ->
-                                openGapMenu = SplitGapSelection(pip.id, leftId, rightId)
-                            },
-                            onDismissGapMenu = { openGapMenu = null },
-                            onDeleteSegment = onDeleteSegment,
-                            onMergeSegments = onMergeSegments,
-                            onDragPipOffset = { deltaPx ->
-                                val deltaMs = (deltaPx / pxPerMs).roundToLong()
-                                if (deltaMs != 0L) {
-                                    onPipStartMoved(pip.id, (pip.timelineStartMs + deltaMs).coerceAtLeast(0L))
+                    mainSegments.forEachIndexed { idx, seg ->
+                        val segDurMs = seg.durationMs
+                        val rawLeft = playheadOffsetPx + accMs * pxPerMs + (if (idx > 0) gapWidthPx * 0.5f else 0f)
+                        val rawRight = playheadOffsetPx + (accMs + segDurMs) * pxPerMs - (if (idx < mainSegments.lastIndex) gapWidthPx * 0.5f else 0f)
+                        val segVisualRight = maxOf(rawRight, rawLeft + 6f)
+                        accMs += segDurMs
+
+                        // Skip completely off-screen segments
+                        if (segVisualRight < -24f || rawLeft > size.width + 24f) {
+                            return@forEachIndexed
+                        }
+
+                        val visLeft = rawLeft.coerceIn(0f, size.width)
+                        val visRight = segVisualRight.coerceIn(visLeft, size.width)
+                        val visWidth = visRight - visLeft
+                        val isSegSelected = seg.id == selId
+
+                        if (visWidth > 0.5f) {
+                            // Segment background
+                            drawRoundRect(
+                                color = Color(0xFF192234),
+                                topLeft = Offset(visLeft, trackTop),
+                                size = Size(visWidth, trackH),
+                                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                            )
+
+                            // Clip strictly to visible slice & draw tiled thumbnails mapped to source times
+                            if (thumbImages.isNotEmpty()) {
+                                clipRect(visLeft, trackTop, visRight, trackBottom) {
+                                    val fullSegW = (segVisualRight - rawLeft).coerceAtLeast(1f)
+                                    val firstTile = floor(((visLeft - rawLeft) / tileWidthPx).toDouble()).toInt().coerceAtLeast(0)
+                                    val lastTile = ceil(((visRight - rawLeft) / tileWidthPx).toDouble()).toInt().coerceAtLeast(firstTile)
+                                    for (tileIdx in firstTile..lastTile) {
+                                        val tileLeft = rawLeft + tileIdx * tileWidthPx
+                                        val tileRight = minOf(tileLeft + tileWidthPx, segVisualRight)
+                                        val tileW = (tileRight - tileLeft).coerceAtLeast(1f)
+                                        val midFrac = ((tileLeft + tileW * 0.5f - rawLeft) / fullSegW).coerceIn(0f, 1f)
+                                        val srcMs = seg.sourceStartMs + segDurMs * midFrac
+                                        val bmpIdx = ((srcMs / safeSourceDur.toFloat()).coerceIn(0f, 1f) * (thumbImages.size - 1))
+                                            .roundToInt()
+                                            .coerceIn(0, thumbImages.lastIndex)
+                                        val img = thumbImages[bmpIdx]
+                                        drawImage(
+                                            image = img,
+                                            srcOffset = IntOffset.Zero,
+                                            srcSize = IntSize(img.width, img.height),
+                                            dstOffset = IntOffset(tileLeft.roundToInt(), trackTop.roundToInt()),
+                                            dstSize = IntSize(ceil(tileW).toInt().coerceAtLeast(1), trackH.roundToInt().coerceAtLeast(1))
+                                        )
+                                    }
                                 }
                             }
-                        )
-                    }
-                }
 
-                // 3. Fixed Center Playhead Needle (White shaft + blue accent cap)
-                val needleCapBlue = FrameScopeColors.SelectionBlue
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxSize()
-                ) {
-                    val cx = size.width * 0.5f
+                            // Perimeter border
+                            drawRoundRect(
+                                color = if (isSegSelected) Color.White else Color.White.copy(alpha = 0.28f),
+                                topLeft = Offset(visLeft, trackTop),
+                                size = Size(visWidth, trackH),
+                                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
+                                style = Stroke(width = if (isSegSelected) 2.2.dp.toPx() else 1.dp.toPx())
+                            )
+                        }
+
+                        // Draggable Left & Right Trim Handles on selected segment
+                        if (isSegSelected) {
+                            if (rawLeft in -handleWidthPx..(size.width + handleWidthPx)) {
+                                val hl = (rawLeft - handleWidthPx * 0.35f)
+                                drawRoundRect(
+                                    color = Color.White,
+                                    topLeft = Offset(hl, trackTop - 1.dp.toPx()),
+                                    size = Size(handleWidthPx, trackH + 2.dp.toPx()),
+                                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                )
+                                drawLine(
+                                    color = Color(0xFF101622),
+                                    start = Offset(hl + handleWidthPx * 0.5f, trackTop + trackH * 0.26f),
+                                    end = Offset(hl + handleWidthPx * 0.5f, trackBottom - trackH * 0.26f),
+                                    strokeWidth = 2.dp.toPx()
+                                )
+                            }
+                            if (segVisualRight in -handleWidthPx..(size.width + handleWidthPx)) {
+                                val hr = (segVisualRight - handleWidthPx * 0.65f)
+                                drawRoundRect(
+                                    color = Color.White,
+                                    topLeft = Offset(hr, trackTop - 1.dp.toPx()),
+                                    size = Size(handleWidthPx, trackH + 2.dp.toPx()),
+                                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                )
+                                drawLine(
+                                    color = Color(0xFF101622),
+                                    start = Offset(hr + handleWidthPx * 0.5f, trackTop + trackH * 0.26f),
+                                    end = Offset(hr + handleWidthPx * 0.5f, trackBottom - trackH * 0.26f),
+                                    strokeWidth = 2.dp.toPx()
+                                )
+                            }
+                        }
+
+                        // Visible Split Seam marker after this segment
+                        if (idx < mainSegments.lastIndex) {
+                            val seamX = segVisualRight + gapWidthPx * 0.5f
+                            if (seamX in -12f..(size.width + 12f)) {
+                                drawRoundRect(
+                                    color = selectionBlue,
+                                    topLeft = Offset(seamX - 3.dp.toPx(), trackTop + trackH * 0.2f),
+                                    size = Size(6.dp.toPx(), trackH * 0.6f),
+                                    cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                                )
+                                drawRoundRect(
+                                    color = Color.White,
+                                    topLeft = Offset(seamX - 1.5.dp.toPx(), trackTop + trackH * 0.3f),
+                                    size = Size(3.dp.toPx(), trackH * 0.4f),
+                                    cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+                                )
+                            }
+                        }
+                    }
+
+                    // 3. Fixed Center Playhead Needle
                     drawLine(
                         color = Color.White,
-                        start = Offset(cx, 0f),
-                        end = Offset(cx, size.height),
+                        start = Offset(centerX, 0f),
+                        end = Offset(centerX, size.height),
                         strokeWidth = 2.2.dp.toPx()
                     )
                     drawCircle(
-                        color = needleCapBlue,
+                        color = selectionBlue,
                         radius = 4.5.dp.toPx(),
-                        center = Offset(cx, 5.dp.toPx())
+                        center = Offset(centerX, 5.dp.toPx())
                     )
                     drawCircle(
                         color = Color.White,
                         radius = 2.dp.toPx(),
-                        center = Offset(cx, 5.dp.toPx())
+                        center = Offset(centerX, 5.dp.toPx())
                     )
                 }
-            }
 
-            // Inline Volume Control Slider for Selected Track (Main or PIP)
-            AnimatedVisibility(visible = isVolumeExpanded) {
-                val trackLabel = if (selectedTrackId == MAIN_TRACK_ID) "Main Audio" else "PIP Audio"
-                val volPct = (selectedTrackVolume * 100f).roundToInt().coerceIn(0, 100)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = FrameScopeColors.InnerSurface,
-                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("timeline_volume_panel")
-                ) {
-                    Row(
+                // Anchored DropdownMenu when a split seam gap is tapped
+                openGapMenu?.let { gap ->
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .offset { IntOffset(gap.anchorX.coerceIn(0f, viewportWidthPx).roundToInt(), 20) }
+                            .size(1.dp)
                     ) {
-                        Icon(
-                            imageVector = if (selectedTrackVolume <= 0.01f) {
-                                Icons.AutoMirrored.Rounded.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Rounded.VolumeUp
-                            },
-                            contentDescription = "Toggle mute",
-                            tint = FrameScopeColors.SelectionBlue,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    onSelectedVolumeChanged(if (selectedTrackVolume <= 0.01f) 1f else 0f)
+                        DropdownMenu(
+                            expanded = true,
+                            onDismissRequest = { openGapMenu = null },
+                            containerColor = FrameScopeColors.CardSurface
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Delete Left Part",
+                                        color = FrameScopeColors.SpecRedText,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    openGapMenu = null
+                                    onDeleteSegment(gap.leftSegId)
                                 }
-                        )
-                        Text(
-                            text = trackLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.5.sp
-                            ),
-                            color = FrameScopeColors.TextPrimary,
-                            maxLines = 1
-                        )
-                        Slider(
-                            value = selectedTrackVolume.coerceIn(0f, 1f),
-                            onValueChange = onSelectedVolumeChanged,
-                            valueRange = 0f..1f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = FrameScopeColors.SelectionBlue,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.24f)
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("crop_volume_slider")
-                        )
-                        Text(
-                            text = "$volPct%",
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = FontFamily.Default,
-                                fontFeatureSettings = "tnum",
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = FrameScopeColors.SelectionBlue
-                        )
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Delete Right Part",
+                                        color = FrameScopeColors.SpecRedText,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    openGapMenu = null
+                                    onDeleteSegment(gap.rightSegId)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Merge Split",
+                                        color = FrameScopeColors.SelectionBlue,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                onClick = {
+                                    openGapMenu = null
+                                    onMergeSegments(gap.leftSegId, gap.rightSegId)
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            // Contextual 4-Button Timeline Action Bar: Split | Delete | Volume | Reset
-            val canSplitSelected = if (selectedTrackId == MAIN_TRACK_ID) {
-                mainMediaType == CropMediaType.VIDEO && mainSegments.isNotEmpty()
-            } else {
-                pipTracks.any { it.id == selectedTrackId }
-            }
-            val canDeleteSelected = if (selectedTrackId == MAIN_TRACK_ID) {
-                mainSegments.size > 1
-            } else {
-                pipTracks.any { it.id == selectedTrackId }
-            }
+            // Bottom Timeline Action Bar: ONLY Split and Delete
+            val canSplit = mainSegments.isNotEmpty()
+            val canDelete = mainSegments.size > 1
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 TimelineBarActionButton(
                     icon = Icons.Rounded.ContentCut,
                     label = "Split",
-                    enabled = canSplitSelected,
-                    active = false,
+                    enabled = canSplit,
                     testTag = "timeline_split_button",
                     onClick = onSplitAtPlayhead,
                     modifier = Modifier.weight(1f)
@@ -589,272 +751,12 @@ internal fun CropTimelineBar(
                 TimelineBarActionButton(
                     icon = Icons.Rounded.DeleteOutline,
                     label = "Delete",
-                    enabled = canDeleteSelected,
-                    active = false,
-                    tintOverride = if (canDeleteSelected) FrameScopeColors.SpecRedText else null,
+                    enabled = canDelete,
+                    tintOverride = if (canDelete) FrameScopeColors.SpecRedText else null,
                     testTag = "timeline_delete_button",
                     onClick = onDeleteSelected,
                     modifier = Modifier.weight(1f)
                 )
-                TimelineBarActionButton(
-                    icon = if (selectedTrackVolume <= 0.01f) {
-                        Icons.AutoMirrored.Rounded.VolumeOff
-                    } else {
-                        Icons.AutoMirrored.Rounded.VolumeUp
-                    },
-                    label = "Volume",
-                    enabled = true,
-                    active = isVolumeExpanded,
-                    testTag = "timeline_volume_button",
-                    onClick = { isVolumeExpanded = !isVolumeExpanded },
-                    modifier = Modifier.weight(1f)
-                )
-                TimelineBarActionButton(
-                    icon = Icons.Rounded.RestartAlt,
-                    label = "Reset",
-                    enabled = true,
-                    active = false,
-                    testTag = "timeline_reset_button",
-                    onClick = onResetSelectedTrack,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TimelineTrackRow(
-    trackId: String,
-    label: String,
-    timelineStartMs: Long,
-    segments: List<TimelineSegment>,
-    thumbnails: List<Bitmap>,
-    sourceDurationMs: Long,
-    playheadOffsetPx: Float,
-    pxPerMs: Float,
-    rowHeightDp: androidx.compose.ui.unit.Dp,
-    isTrackSelected: Boolean,
-    selectedSegmentId: String?,
-    openGapMenu: SplitGapSelection?,
-    onSelectSegment: (String) -> Unit,
-    onOpenGapMenu: (String, String) -> Unit,
-    onDismissGapMenu: () -> Unit,
-    onDeleteSegment: (String, String) -> Unit,
-    onMergeSegments: (String, String, String) -> Unit,
-    onDragPipOffset: ((Float) -> Unit)? = null
-) {
-    val density = LocalDensity.current
-    val gapWidthPx = with(density) { 10.dp.toPx() }
-    val safeSourceDur = sourceDurationMs.coerceAtLeast(1L)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(rowHeightDp)
-            .clipToBounds()
-    ) {
-        var accTimelineMs = timelineStartMs
-        segments.forEachIndexed { idx, seg ->
-            val segStartMs = accTimelineMs
-            val segDurMs = seg.durationMs
-            val segEndMs = segStartMs + segDurMs
-            accTimelineMs = segEndMs
-
-            val leftPadPx = if (idx > 0) gapWidthPx * 0.5f else 0f
-            val rightPadPx = if (idx < segments.lastIndex) gapWidthPx * 0.5f else 0f
-
-            val rawLeftPx = playheadOffsetPx + segStartMs * pxPerMs + leftPadPx
-            val rawWidthPx = (segDurMs * pxPerMs - leftPadPx - rightPadPx).coerceAtLeast(12f)
-            val widthDp = with(density) { rawWidthPx.toDp() }
-            val isSegSelected = isTrackSelected && (selectedSegmentId == seg.id || (selectedSegmentId == null && idx == 0))
-
-            // Segment Thumbnail Strip Pill
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(rawLeftPx.roundToInt(), 0) }
-                    .width(widthDp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (trackId == MAIN_TRACK_ID) Color(0xFF192234) else Color(0xFF1D2C3A)
-                    )
-                    .border(
-                        width = if (isSegSelected) 2.dp else 1.dp,
-                        color = when {
-                            isSegSelected -> Color.White
-                            isTrackSelected -> FrameScopeColors.SelectionBlue
-                            else -> Color.White.copy(alpha = 0.25f)
-                        },
-                        shape = RoundedCornerShape(8.dp)
-                    )
-                    .clickable { onSelectSegment(seg.id) }
-                    .testTag("timeline_seg_${trackId}_$idx")
-            ) {
-                // Tiled Filmstrip Thumbnails mapped to this segment's source interval
-                val tileWidthPx = with(density) { (rowHeightDp * 1.1f).toPx() }.coerceAtLeast(24f)
-                val tileCount = ceil(rawWidthPx / tileWidthPx).toInt().coerceIn(1, 24)
-                Row(modifier = Modifier.fillMaxSize()) {
-                    for (tileIdx in 0 until tileCount) {
-                        val fracWithinSeg = (tileIdx + 0.5f) / tileCount.toFloat()
-                        val srcMs = seg.sourceStartMs + (segDurMs * fracWithinSeg)
-                        val thumbBmp = if (thumbnails.isNotEmpty()) {
-                            val tFrac = (srcMs.toFloat() / safeSourceDur.toFloat()).coerceIn(0f, 1f)
-                            val bmpIdx = (tFrac * (thumbnails.size - 1)).roundToInt().coerceIn(0, thumbnails.size - 1)
-                            thumbnails[bmpIdx].takeIf { !it.isRecycled }
-                        } else {
-                            null
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        ) {
-                            if (thumbBmp != null) {
-                                val img = remember(thumbBmp) { thumbBmp.asImageBitmap() }
-                                Image(
-                                    bitmap = img,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Compact track/clip label pill on left corner
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = Color.Black.copy(alpha = 0.58f),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(3.dp)
-                ) {
-                    Text(
-                        text = if (segments.size > 1) "$label #${idx + 1}" else label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = if (isSegSelected) FrameScopeColors.SelectionBlue else Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-
-                // Left-edge position drag grip on first segment of a selected PIP track
-                if (onDragPipOffset != null && isTrackSelected && idx == 0) {
-                    val latestDragPip by rememberUpdatedState(onDragPipOffset)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .width(16.dp)
-                            .fillMaxHeight()
-                            .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.9f))
-                            .pointerInput(trackId) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false).consume()
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val primary = event.changes.firstOrNull() ?: break
-                                        if (!primary.pressed) {
-                                            primary.consume()
-                                            break
-                                        }
-                                        val d = primary.positionChange()
-                                        if (abs(d.x) > 0.2f) {
-                                            primary.consume()
-                                            latestDragPip(d.x)
-                                        }
-                                    }
-                                }
-                            }
-                            .testTag("pip_timeline_move_handle_$trackId")
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 3.dp, height = 16.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color.White)
-                        )
-                    }
-                }
-            }
-
-            // Visible Split Seam Divider between idx and idx+1 (tappable for Delete Left / Delete Right / Merge)
-            if (idx < segments.lastIndex) {
-                val nextSeg = segments[idx + 1]
-                val seamCenterX = playheadOffsetPx + segEndMs * pxPerMs
-                val seamBoxWidthPx = with(density) { 22.dp.toPx() }
-                val isMenuOpen = openGapMenu?.trackId == trackId &&
-                    openGapMenu.leftSegId == seg.id &&
-                    openGapMenu.rightSegId == nextSeg.id
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .offset { IntOffset((seamCenterX - seamBoxWidthPx * 0.5f).roundToInt(), 0) }
-                        .width(22.dp)
-                        .fillMaxHeight()
-                        .clickable { onOpenGapMenu(seg.id, nextSeg.id) }
-                        .testTag("timeline_split_seam_${trackId}_$idx")
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = Color.White,
-                        border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue),
-                        modifier = Modifier.size(width = 7.dp, height = 22.dp)
-                    ) {}
-
-                    DropdownMenu(
-                        expanded = isMenuOpen,
-                        onDismissRequest = onDismissGapMenu,
-                        containerColor = FrameScopeColors.CardSurface
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Delete Left Part",
-                                    color = FrameScopeColors.SpecRedText,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            onClick = {
-                                onDismissGapMenu()
-                                onDeleteSegment(trackId, seg.id)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Delete Right Part",
-                                    color = FrameScopeColors.SpecRedText,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            onClick = {
-                                onDismissGapMenu()
-                                onDeleteSegment(trackId, nextSeg.id)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    "Merge Split",
-                                    color = FrameScopeColors.SelectionBlue,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            onClick = {
-                                onDismissGapMenu()
-                                onMergeSegments(trackId, seg.id, nextSeg.id)
-                            }
-                        )
-                    }
-                }
             }
         }
     }
@@ -865,7 +767,6 @@ private fun TimelineBarActionButton(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
-    active: Boolean,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -873,23 +774,18 @@ private fun TimelineBarActionButton(
 ) {
     val contentTint = when {
         !enabled -> FrameScopeColors.TextSecondary.copy(alpha = 0.45f)
-        active -> Color.White
         tintOverride != null -> tintOverride
         else -> FrameScopeColors.SelectionBlue
     }
     val textTint = when {
         !enabled -> FrameScopeColors.TextSecondary.copy(alpha = 0.45f)
-        active -> Color.White
         else -> FrameScopeColors.TextPrimary
     }
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (active) FrameScopeColors.SelectionBlue else FrameScopeColors.InnerSurface,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (active) FrameScopeColors.SelectionBlue else FrameScopeColors.BorderSubtle
-        ),
+        color = FrameScopeColors.InnerSurface,
+        border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
         modifier = modifier
             .minimumInteractiveComponentSize()
             .alpha(if (enabled) 1f else 0.55f)
@@ -898,9 +794,9 @@ private fun TimelineBarActionButton(
             .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
         ) {
             Icon(
                 imageVector = icon,
@@ -911,7 +807,7 @@ private fun TimelineBarActionButton(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = textTint,

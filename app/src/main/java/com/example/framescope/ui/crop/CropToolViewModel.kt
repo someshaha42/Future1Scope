@@ -1158,7 +1158,8 @@ class CropToolViewModel(
     }
 
     private fun recycleMediaThumbnails(state: CropToolUiState) {
-        state.mainThumbnails.forEach { runCatching { it.recycle() } }
+        // Thumbnails are small bitmaps held in StateFlow; avoid eager recycle() while Compose may still render a frame.
+        // Only clear references via state update (full cleanup happens in onCleared()).
         state.pipTracks.forEach { pip ->
             runCatching { pip.previewBitmap?.recycle() }
             pip.thumbnails.forEach { runCatching { it.recycle() } }
@@ -1284,8 +1285,9 @@ class CropToolViewModel(
     }
 
     fun setTimelineZoom(dpPerSec: Float) {
+        if (!dpPerSec.isFinite()) return
         _uiState.update {
-            it.copy(timelineZoomDpPerSec = dpPerSec.coerceIn(14f, 180f))
+            it.copy(timelineZoomDpPerSec = dpPerSec.coerceIn(2f, 240f))
         }
     }
 
@@ -1345,6 +1347,63 @@ class CropToolViewModel(
                 seekRequestMs = seekSource ?: prev.seekRequestMs
             )
         }
+        persistCurrentProjectAsync()
+    }
+
+    fun updateSegmentBounds(
+        segmentId: String,
+        newStartMs: Long,
+        newEndMs: Long,
+        previewSourceMs: Long
+    ) {
+        val state = _uiState.value
+        val info = state.media ?: return
+        if (info.mediaType != CropMediaType.VIDEO || state.mainSegments.isEmpty()) return
+        val duration = info.durationMs.coerceAtLeast(1L)
+        val idx = state.mainSegments.indexOfFirst { it.id == segmentId }
+        if (idx < 0) return
+
+        val oldSeg = state.mainSegments[idx]
+        val segTimelineStart = state.mainSegments.take(idx).sumOf { it.durationMs }
+
+        val minSpan = minOf(100L, duration)
+        val minAllowedStart = if (idx > 0) state.mainSegments[idx - 1].sourceEndMs else 0L
+        val maxAllowedEnd = if (idx < state.mainSegments.lastIndex) {
+            state.mainSegments[idx + 1].sourceStartMs
+        } else {
+            duration
+        }
+        val clampedStart = newStartMs.coerceIn(minAllowedStart, (maxAllowedEnd - minSpan).coerceAtLeast(minAllowedStart))
+        val clampedEnd = newEndMs.coerceIn((clampedStart + minSpan).coerceAtMost(maxAllowedEnd), maxAllowedEnd)
+
+        val updatedSegs = state.mainSegments.toMutableList().apply {
+            this[idx] = oldSeg.copy(sourceStartMs = clampedStart, sourceEndMs = clampedEnd)
+        }
+        val newTotal = updatedSegs.sumOf { it.durationMs }.coerceAtLeast(1L)
+        val startDelta = clampedStart - oldSeg.sourceStartMs
+        val rawPlayhead = if (startDelta != 0L && state.currentVideoPositionMs >= segTimelineStart) {
+            (state.currentVideoPositionMs - startDelta).coerceIn(segTimelineStart, newTotal)
+        } else {
+            state.currentVideoPositionMs
+        }
+        val clampedPlayhead = rawPlayhead.coerceIn(0L, newTotal)
+        _uiState.update { prev ->
+            prev.copy(
+                isVideoPlaying = false,
+                isTimelineScrubbing = true,
+                mainSegments = updatedSegs,
+                selectedTrackId = MAIN_TRACK_ID,
+                selectedSegmentId = segmentId,
+                trimStartMs = updatedSegs.first().sourceStartMs,
+                trimEndMs = updatedSegs.last().sourceEndMs,
+                currentVideoPositionMs = clampedPlayhead,
+                seekRequestMs = previewSourceMs.coerceIn(clampedStart, clampedEnd)
+            )
+        }
+    }
+
+    fun endSegmentTrim() {
+        endTimelineScrub()
         persistCurrentProjectAsync()
     }
 
@@ -1432,7 +1491,7 @@ class CropToolViewModel(
     fun splitSelectedTrackAtPlayhead() {
         val state = _uiState.value
         val playheadMs = state.currentVideoPositionMs
-        val minPartMs = 250L
+        val minPartMs = 100L
 
         if (state.selectedTrackId == MAIN_TRACK_ID) {
             if (state.media?.mediaType != CropMediaType.VIDEO || state.mainSegments.isEmpty()) {
