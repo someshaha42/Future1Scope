@@ -1,0 +1,24 @@
+name: UI Protection Validation
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-ui:
+    name: Validate Protected UI Files
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Complete Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run UI Protection Check
+        run: |
+          chmod +x scripts/validate-ui.sh
+          ./scripts/validate-ui.sh

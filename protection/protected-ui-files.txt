@@ -1,0 +1,72 @@
+# Authoritative list of protected UI files and protection metadata (project-relative paths).
+# Do not remove paths or alter this manifest without explicit user approval and an auditable Git commit.
+
+# Compose Activity & UI Screens / Components / Theme / Navigation
+app/src/main/java/com/example/framescope/MainActivity.kt
+app/src/main/java/com/example/framescope/ui/EncodingSettingsScreen.kt
+app/src/main/java/com/example/framescope/ui/HomeScreen.kt
+app/src/main/java/com/example/framescope/ui/MainTabsScreen.kt
+app/src/main/java/com/example/framescope/ui/RecordedVideosScreen.kt
+app/src/main/java/com/example/framescope/ui/ToolsScreen.kt
+app/src/main/java/com/example/framescope/ui/VideoPlayerScreen.kt
+app/src/main/java/com/example/framescope/ui/components/NeumorphicGlass.kt
+app/src/main/java/com/example/framescope/ui/components/OptionCards.kt
+app/src/main/java/com/example/framescope/ui/crop/CropToolScreen.kt
+app/src/main/java/com/example/framescope/ui/crop/CropToolSections.kt
+app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
+app/src/main/java/com/example/framescope/ui/crop/ProjectMediaViewer.kt
+app/src/main/java/com/example/framescope/ui/navigation/AppNavigation.kt
+app/src/main/java/com/example/framescope/ui/theme/Theme.kt
+app/src/main/java/com/example/framescope/ui/welcome/WelcomeBackdrop.kt
+app/src/main/java/com/example/framescope/ui/welcome/WelcomeScreen.kt
+
+# UI Drawables, Icons & Splash Artwork
+app/src/main/res/drawable/app_icon_framescope_clean.png
+app/src/main/res/drawable/bg_notif_dot_paused.xml
+app/src/main/res/drawable/bg_notif_dot_recording.xml
+app/src/main/res/drawable/bg_notif_pill_pause.xml
+app/src/main/res/drawable/bg_notif_pill_resume.xml
+app/src/main/res/drawable/bg_notif_pill_stop.xml
+app/src/main/res/drawable/ic_launcher_background.xml
+app/src/main/res/drawable/ic_launcher_foreground.xml
+app/src/main/res/drawable/splash_transparent_icon.xml
+app/src/main/res/drawable/splash_welcome_bg_light.xml
+app/src/main/res/drawable/splash_welcome_bg_night.xml
+app/src/main/res/drawable/welcome_profile_photo.png
+
+# Fonts
+app/src/main/res/font/outfit.ttf
+app/src/main/res/font/plus_jakarta_sans.ttf
+
+# Platform Notification RemoteViews Layouts
+app/src/main/res/layout/notification_recording.xml
+app/src/main/res/layout/notification_recording_compact.xml
+
+# Adaptive & Legacy Launcher Icons
+app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+app/src/main/res/mipmap-hdpi/ic_launcher.png
+app/src/main/res/mipmap-hdpi/ic_launcher_round.png
+app/src/main/res/mipmap-mdpi/ic_launcher.png
+app/src/main/res/mipmap-mdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xhdpi/ic_launcher.png
+app/src/main/res/mipmap-xhdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xxhdpi/ic_launcher.png
+app/src/main/res/mipmap-xxhdpi/ic_launcher_round.png
+app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
+
+# UI Values (Colors, Themes, Strings)
+app/src/main/res/values/colors.xml
+app/src/main/res/values/strings.xml
+app/src/main/res/values/themes.xml
+app/src/main/res/values-night/colors.xml
+app/src/main/res/values-night/themes.xml
+
+# Protection Metadata & Validation Scripts
+AGENTS.md
+protection/protected-ui-files.txt
+protection/ui-baseline.commit
+protection/ui-baseline.sha256
+scripts/validate-ui.sh
+.github/workflows/ui-protection.yml

@@ -8,11 +8,12 @@ plugins {
 
 android {
     namespace = "com.example.framescope"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.aistudio.framescope.xq7mkp"
-        minSdk = 33
+        minSdk = 36
+        // Raise targetSdk to 37 only after completing Android 17 device/emulator compatibility testing.
         targetSdk = 36
         versionCode = 1
         versionName = "1.0"
@@ -79,4 +80,19 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+val validateUiProtection by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Validates protected UI files against the approved Git baseline and SHA-256 manifest."
+    workingDir = rootProject.layout.projectDirectory.asFile
+    commandLine("bash", rootProject.layout.projectDirectory.file("scripts/validate-ui.sh").asFile.absolutePath)
+}
+
+tasks.matching { task ->
+    task.name == "preBuild" ||
+        task.name.startsWith("assemble") ||
+        task.name.startsWith("bundle")
+}.configureEach {
+    dependsOn(validateUiProtection)
 }
