@@ -30,14 +30,17 @@ fi
 [ -f "$SHA256_FILE" ] || fail "Missing $SHA256_FILE"
 [ -f ".github/workflows/ui-protection.yml" ] || fail "Missing .github/workflows/ui-protection.yml"
 
-# 3. Validate baseline commit hash format
+# 3. Validate baseline commit hash format and Git availability
 BASELINE_COMMIT="$(tr -d '[:space:]' < "$BASELINE_COMMIT_FILE")"
 if ! [[ "$BASELINE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
     fail "Invalid baseline commit in $BASELINE_COMMIT_FILE: '$BASELINE_COMMIT'."
 fi
 
-if ! git cat-file -e "${BASELINE_COMMIT}^{commit}" 2>/dev/null; then
-    fail "Baseline commit $BASELINE_COMMIT does not exist in local Git object database."
+HAS_BASELINE_COMMIT=false
+if git cat-file -e "${BASELINE_COMMIT}^{commit}" 2>/dev/null; then
+    HAS_BASELINE_COMMIT=true
+else
+    echo "Warning: Baseline commit $BASELINE_COMMIT not found in local Git object database; enforcing SHA-256 manifest verification."
 fi
 
 # 4. Load protected paths from manifest
@@ -56,7 +59,26 @@ for path in "${PROTECTED_PATHS[@]}"; do
     [ -e "$path" ] || fail "Protected path missing from working tree: $path"
 done
 
-# 6. Verify current file SHA-256 checksums against protection/ui-baseline.sha256
+# 6. Verify no uncommitted modifications or untracked files exist in protected paths
+DIRTY_PROTECTED="$(git -c core.fileMode=false status --porcelain -- "${PROTECTED_PATHS[@]}" || true)"
+if [ -n "$DIRTY_PROTECTED" ]; then
+    fail "Uncommitted changes detected in protected UI paths:\n$DIRTY_PROTECTED"
+fi
+
+if [ "$HAS_BASELINE_COMMIT" = true ]; then
+    DIFF_PATHS=()
+    for path in "${PROTECTED_PATHS[@]}"; do
+        [ "$path" = "$SHA256_FILE" ] && continue
+        [ "$path" = "$BASELINE_COMMIT_FILE" ] && continue
+        DIFF_PATHS+=("$path")
+    done
+    CHANGED_AGAINST_BASELINE="$(git diff --name-only "$BASELINE_COMMIT" -- "${DIFF_PATHS[@]}" || true)"
+    if [ -n "$CHANGED_AGAINST_BASELINE" ]; then
+        fail "Protected UI paths differ from baseline commit $BASELINE_COMMIT:\n$CHANGED_AGAINST_BASELINE"
+    fi
+fi
+
+# 7. Verify current file SHA-256 checksums against protection/ui-baseline.sha256
 if command -v sha256sum >/dev/null 2>&1; then
     sha256sum -c "$SHA256_FILE" --quiet || fail "SHA-256 checksum mismatch against $SHA256_FILE."
 elif command -v shasum >/dev/null 2>&1; then
@@ -65,7 +87,7 @@ else
     fail "Neither sha256sum nor shasum is installed."
 fi
 
-# 7. Confirm every protected file has a checksum entry in ui-baseline.sha256
+# 8. Confirm every protected file has a checksum entry in ui-baseline.sha256
 for path in "${PROTECTED_PATHS[@]}"; do
     [ "$path" = "$SHA256_FILE" ] && continue
     [ "$path" = "$BASELINE_COMMIT_FILE" ] && continue
@@ -74,4 +96,4 @@ for path in "${PROTECTED_PATHS[@]}"; do
     fi
 done
 
-echo "UI Protection validation PASSED against baseline $BASELINE_COMMIT."
+echo "UI Protection validation PASSED (SHA-256 verified, baseline ref: $BASELINE_COMMIT)."
