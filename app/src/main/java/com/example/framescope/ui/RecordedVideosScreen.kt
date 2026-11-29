@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.framescope.R
+import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.data.RecordedVideo
 import com.example.framescope.ui.components.AeroGlassBackground
 import com.example.framescope.ui.components.NeumorphicGlassCard
@@ -133,14 +134,14 @@ fun RecordedVideosScreen(
     }
 
     viewingVideoInfo?.let { video ->
-        val originLabel = if (video.isCropExport) "Crop Tool Export" else "Screen Recording"
-        val durText = formatDuration(video.durationMs)
-        val sizeText = formatFileSize(video.sizeBytes)
-        val resText = if (video.width > 0 && video.height > 0) "${video.width} × ${video.height}" else "N/A"
-        val bitrateText = if (video.bitrateBps > 0L) {
-            String.format(Locale.getDefault(), "%.1f Mbps", video.bitrateBps / 1_000_000.0)
-        } else "N/A"
-        val dateText = formatDateTime(video.createdAtMs, context)
+        val metadata = rememberVideoMetadataDetails(
+            context = context,
+            filePathOrUri = video.filePath,
+            fallbackWidth = video.width,
+            fallbackHeight = video.height,
+            fallbackBitrateBps = video.bitrateBps,
+            fallbackSizeBytes = video.sizeBytes
+        )
 
         AlertDialog(
             onDismissRequest = { viewingVideoInfo = null },
@@ -158,7 +159,7 @@ fun RecordedVideosScreen(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Video Metadata",
+                        text = "Metadata Info",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = FrameScopeColors.TextPrimary
                     )
@@ -167,36 +168,24 @@ fun RecordedVideosScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column {
-                        Text("File Name", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(video.fileName, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = FrameScopeColors.TextPrimary)
+                        Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.bitrateText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Origin", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(originLabel, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        Text("Codec", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.codecText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Duration", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(durText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        Text("Size", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.sizeText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
                         Text("Resolution", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(resText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        Text(metadata.resolutionText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("File Size", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(sizeText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(bitrateText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("Created / Exported", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(dateText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    Column {
-                        Text("File Path", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(video.filePath, style = MaterialTheme.typography.bodySmall, color = FrameScopeColors.TextSecondary)
+                        Text("Audio Channel", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.audioChannelText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                 }
             },

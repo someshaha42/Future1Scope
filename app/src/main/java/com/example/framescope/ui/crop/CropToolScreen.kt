@@ -128,6 +128,10 @@ import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.crop.VideoBitrateMode
+import com.example.framescope.crop.formatAudioChannelLabel
+import com.example.framescope.crop.formatMetadataBitrate
+import com.example.framescope.crop.mapVideoCodecLabel
+import com.example.framescope.crop.rememberVideoMetadataDetails
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import com.example.framescope.ui.components.AeroGlassBackground
@@ -324,32 +328,21 @@ fun CropToolScreen(
     }
 
     viewingProjectInfo?.let { proj ->
-        val expFile = proj.exportedFilePath?.let { File(it) }
-        val expExists = expFile != null && expFile.exists()
-        val totalSizeStr = remember(proj) {
-            var totalBytes = 0L
-            if (expExists) totalBytes += expFile.length()
-            proj.exportHistory.forEach { h ->
-                h.outputPath?.let { p ->
-                    val f = File(p)
-                    if (f.exists()) totalBytes += f.length()
-                }
-            }
-            proj.localCopyPath?.let { p ->
-                val f = File(p)
-                if (f.exists()) totalBytes += f.length()
-            }
-            if (totalBytes > 0L) {
-                val mb = totalBytes / (1024.0 * 1024.0)
-                if (mb >= 1000.0) String.format(Locale.getDefault(), "%.2f GB", mb / 1024.0)
-                else String.format(Locale.getDefault(), "%.1f MB (%d bytes)", mb, totalBytes)
-            } else "Draft (No exported files)"
+        val targetPathOrUri = remember(proj) {
+            proj.exportedFilePath?.takeIf { File(it).exists() }
+                ?: proj.localCopyPath?.takeIf { File(it).exists() }
+                ?: proj.exportedGalleryUriString
+                ?: proj.sourceUriString
         }
-        val outDims = "${proj.outputWidth} × ${proj.outputHeight}"
-        val durText = if (proj.durationMs > 0L) {
-            val sec = (proj.durationMs / 1000L).coerceAtLeast(0L)
-            String.format(Locale.getDefault(), "%02d:%02d (%d sec)", sec / 60, sec % 60, sec)
-        } else "N/A"
+        val fallbackW = if (proj.exportedWidth > 0) proj.exportedWidth else proj.outputWidth
+        val fallbackH = if (proj.exportedHeight > 0) proj.exportedHeight else proj.outputHeight
+        val metadata = rememberVideoMetadataDetails(
+            context = context,
+            filePathOrUri = targetPathOrUri,
+            fallbackWidth = fallbackW,
+            fallbackHeight = fallbackH,
+            isImage = proj.mediaType != CropMediaType.VIDEO
+        )
 
         AlertDialog(
             onDismissRequest = { viewingProjectInfo = null },
@@ -367,7 +360,7 @@ fun CropToolScreen(
                         modifier = Modifier.size(22.dp)
                     )
                     Text(
-                        text = "Project Metadata",
+                        text = "Metadata Info",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = FrameScopeColors.TextPrimary
                     )
@@ -376,36 +369,24 @@ fun CropToolScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column {
-                        Text("Title", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(proj.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = FrameScopeColors.TextPrimary)
+                        Text("Bitrate", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.bitrateText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Type", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(if (proj.mediaType == CropMediaType.VIDEO) "Video" else "Image", style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        Text("Codec", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.codecText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Output Dimensions", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(outDims, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    if (proj.mediaType == CropMediaType.VIDEO) {
-                        Column {
-                            Text("Duration", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                            Text(durText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                        }
+                        Text("Size", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.sizeText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Storage Footprint", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(totalSizeStr, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
+                        Text("Resolution", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.resolutionText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                     Column {
-                        Text("Status", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                        Text(if (expExists) "Exported (${proj.exportHistory.size + 1} export(s))" else "Draft", style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
-                    }
-                    if (expExists) {
-                        Column {
-                            Text("Exported Path", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
-                            Text(proj.exportedFilePath ?: "", style = MaterialTheme.typography.bodySmall, color = FrameScopeColors.TextSecondary)
-                        }
+                        Text("Audio Channel", style = MaterialTheme.typography.labelSmall, color = FrameScopeColors.TextMuted)
+                        Text(metadata.audioChannelText, style = MaterialTheme.typography.bodyMedium, color = FrameScopeColors.TextPrimary)
                     }
                 }
             },
@@ -1794,101 +1775,54 @@ private fun CropMediaInfoOverlayContent(
     media: ImportedMediaInfo,
     state: CropToolUiState
 ) {
-    val pipeline = state.pipelineSupport
-    if (pipeline != null) {
-        val hasAnyHw = pipeline.isHardwareDecoder || pipeline.isHardwareEncoder
-        FloatingInfoItemRow(
-            label = "Codec",
-            value = pipeline.statusText.trim(),
-            statusPositive = hasAnyHw
-        )
-    }
+    val isVideo = media.mediaType == CropMediaType.VIDEO
+    val bitrateValue = if (isVideo) {
+        val bps = media.originalBitrateBps ?: if (media.fileSizeBytes != null && media.fileSizeBytes > 0L && media.durationMs > 0L) {
+            (media.fileSizeBytes * 8_000L) / media.durationMs
+        } else null
+        formatMetadataBitrate(bps)
+    } else "N/A"
 
-    if (media.mediaType == CropMediaType.VIDEO) {
-        val mp4Option = media.videoExportOptions.firstOrNull()
-        val formatSupport = mp4Option?.supportInfo ?: OptionSupportInfo(isSupported = true)
-        val isOrigMp4 = mp4Option?.isOriginal == true ||
-            media.extension.equals("mp4", ignoreCase = true) ||
-            media.extension.equals("m4v", ignoreCase = true)
-        val formatPrefix = if (formatSupport.isSupported) "✓ " else "✕ "
-        val formatText = if (isOrigMp4) {
-            "${formatPrefix}MP4 (Original)"
-        } else {
-            "${formatPrefix}${media.extension.uppercase(Locale.US).ifBlank { "Video" }} → MP4"
-        }
-        FloatingInfoItemRow(
-            label = "Format",
-            value = formatText,
-            statusPositive = formatSupport.isSupported
-        )
-
-        val origBps = media.originalBitrateBps
-        val origBitrateSupport = state.bitrateModeSupport[VideoBitrateMode.ORIGINAL_PRESERVATION]
-            ?: OptionSupportInfo(isSupported = true)
-        val bitratePrefix = if (origBitrateSupport.isSupported) "✓ " else ""
-        val bitrateValue = if (origBps != null && origBps > 0L) {
-            String.format(Locale.getDefault(), "%s%.1f Mbps (Original)", bitratePrefix, origBps / 1_000_000.0)
-        } else {
-            "${bitratePrefix}Auto (Original)"
-        }
-        FloatingInfoItemRow(
-            label = "Bitrate",
-            value = bitrateValue,
-            statusPositive = origBitrateSupport.isSupported
-        )
+    val codecValue = if (isVideo) {
+        mapVideoCodecLabel(media.sourceVideoMime ?: media.mimeType)
     } else {
-        val selectedImg = state.selectedImageFormat ?: media.imageExportOptions.firstOrNull()
-        val imgSupport = selectedImg?.supportInfo ?: OptionSupportInfo(isSupported = true)
-        val prefix = if (imgSupport.isSupported) "✓ " else ""
-        FloatingInfoItemRow(
-            label = "Format",
-            value = "$prefix${selectedImg?.label ?: media.extension.uppercase(Locale.US)}",
-            statusPositive = imgSupport.isSupported
-        )
+        mapVideoCodecLabel(media.mimeType.ifBlank { media.extension })
     }
 
+    val sizeValue = formatMediaFileSize(media.fileSizeBytes)
+    val resolutionValue = if (media.displayWidth > 0 && media.displayHeight > 0) {
+        "${media.displayWidth} × ${media.displayHeight}"
+    } else "N/A"
+
+    val audioChannelValue = if (isVideo) {
+        val hasAudio = media.audioMime != null || (media.audioChannelCount ?: 0) > 0
+        formatAudioChannelLabel(media.audioChannelCount, hasAudio)
+    } else "N/A"
+
+    Text(
+        text = "Metadata Info",
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        color = FrameScopeColors.TextPrimary
+    )
+    FloatingInfoItemRow(
+        label = "Bitrate",
+        value = bitrateValue
+    )
+    FloatingInfoItemRow(
+        label = "Codec",
+        value = codecValue
+    )
+    FloatingInfoItemRow(
+        label = "Size",
+        value = sizeValue
+    )
     FloatingInfoItemRow(
         label = "Resolution",
-        value = "${media.displayWidth} × ${media.displayHeight} (Crop ${state.outputWidth} × ${state.outputHeight})"
+        value = resolutionValue
     )
-
     FloatingInfoItemRow(
-        label = "File Size",
-        value = formatMediaFileSize(media.fileSizeBytes)
-    )
-
-    if (media.mediaType == CropMediaType.VIDEO) {
-        val chCount = media.audioChannelCount
-        val audioChannelText = when {
-            media.audioMime == null && (chCount == null || chCount == 0) -> "No Audio"
-            chCount == 1 -> "Mono"
-            chCount == 2 -> "Stereo"
-            chCount != null && chCount > 2 -> "${chCount}ch"
-            else -> "Audio"
-        }
-        val audioFreq = media.audioSampleRateHz?.let { sr ->
-            String.format(Locale.getDefault(), "%.1f kHz", sr / 1000.0)
-        }
-        FloatingInfoItemRow(
-            label = "Audio",
-            value = listOfNotNull(audioChannelText, audioFreq).joinToString(" • ")
-        )
-
-        FloatingInfoItemRow(
-            label = "FPS & Duration",
-            value = "${media.fps} fps • ${formatTimelineMs(media.durationMs)}"
-        )
-    }
-
-    val originBase = media.sourceOriginLabel ?: "Gallery"
-    val originValue = if (state.currentLocalCopyPath != null) {
-        "$originBase (App Copy)"
-    } else {
-        originBase
-    }
-    FloatingInfoItemRow(
-        label = "Source",
-        value = originValue
+        label = "Audio Channel",
+        value = audioChannelValue
     )
 }
 

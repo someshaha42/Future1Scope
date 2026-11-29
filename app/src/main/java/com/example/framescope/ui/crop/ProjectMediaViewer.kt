@@ -157,6 +157,7 @@ import com.example.framescope.crop.CanvasAspectMode
 import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.NormalizedCropRect
+import com.example.framescope.crop.rememberVideoMetadataDetails
 import com.example.framescope.ui.theme.FrameScopeColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1749,22 +1750,20 @@ internal fun ProjectMediaViewer(
 
             // Media Metadata Dialog
             if (showInfoDialog) {
-                val mediaFile = remember(project, resolvedUri) {
-                    val p = project.exportedFilePath ?: project.localCopyPath ?: resolvedUri?.path
-                    if (p != null) File(p) else null
+                val targetPathOrUri = remember(project, resolvedUri) {
+                    project.exportedFilePath?.takeIf { File(it).exists() }
+                        ?: project.localCopyPath?.takeIf { File(it).exists() }
+                        ?: resolvedUri?.toString()
+                        ?: project.sourceUriString
                 }
-                val fileSizeStr = remember(mediaFile) {
-                    val len = mediaFile?.takeIf { it.exists() }?.length() ?: 0L
-                    if (len > 0L) {
-                        val mb = len / (1024.0 * 1024.0)
-                        if (mb >= 1000.0) String.format(Locale.US, "%.2f GB", mb / 1024.0)
-                        else String.format(Locale.US, "%.1f MB", mb)
-                    } else "Unknown"
-                }
-                val resStr = remember(activeSourceDims, project) {
-                    val (w, h) = activeSourceDims
-                    if (w > 0 && h > 0) "$w × $h" else "Original"
-                }
+                val (fallbackW, fallbackH) = activeSourceDims
+                val metadata = rememberVideoMetadataDetails(
+                    context = context,
+                    filePathOrUri = targetPathOrUri,
+                    fallbackWidth = fallbackW,
+                    fallbackHeight = fallbackH,
+                    isImage = project.mediaType != CropMediaType.VIDEO
+                )
 
                 AlertDialog(
                     onDismissRequest = { showInfoDialog = false },
@@ -1783,7 +1782,7 @@ internal fun ProjectMediaViewer(
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = "Media Info",
+                                text = "Metadata Info",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White
                             )
@@ -1793,19 +1792,11 @@ internal fun ProjectMediaViewer(
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            ViewerInfoItemRow("Name", project.title)
-                            ViewerInfoItemRow("Type", if (project.mediaType == CropMediaType.VIDEO) "Video" else "Image")
-                            ViewerInfoItemRow("Resolution", resStr)
-                            if (project.mediaType == CropMediaType.VIDEO && videoDurationMs > 0L) {
-                                ViewerInfoItemRow("Duration", formatTimelineMs(videoDurationMs))
-                            }
-                            ViewerInfoItemRow("File Size", fileSizeStr)
-                            if (mediaFile != null && mediaFile.exists()) {
-                                ViewerInfoItemRow("Location", mediaFile.absolutePath)
-                            }
-                            if (projects.size > 1 && currentIndex >= 0) {
-                                ViewerInfoItemRow("Item", "${currentIndex + 1} of ${projects.size}")
-                            }
+                            ViewerInfoItemRow("Bitrate", metadata.bitrateText)
+                            ViewerInfoItemRow("Codec", metadata.codecText)
+                            ViewerInfoItemRow("Size", metadata.sizeText)
+                            ViewerInfoItemRow("Resolution", metadata.resolutionText)
+                            ViewerInfoItemRow("Audio Channel", metadata.audioChannelText)
                         }
                     },
                     confirmButton = {
