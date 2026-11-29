@@ -9,8 +9,11 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.os.Environment
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +59,12 @@ object ImageCropProcessor {
         media: ImportedMediaInfo,
         cropRect: NormalizedCropRect,
         formatOption: ImageExportFormatOption,
+        pipOverlays: List<PipExportSpec> = emptyList(),
+        timelinePositionMs: Long = 0L,
         onProgress: (Float, String) -> Unit = { _, _ -> }
     ): CropExportState = withContext(Dispatchers.IO) {
         var croppedBitmap: Bitmap? = null
+        var compositedBitmap: Bitmap? = null
         var finalBitmap: Bitmap? = null
         var outFile: File? = null
 
@@ -74,19 +80,30 @@ object ImageCropProcessor {
             val outW = croppedBitmap.width.coerceAtLeast(1)
             val outH = croppedBitmap.height.coerceAtLeast(1)
 
-            val outputSpec = resolveCompressSpec(formatOption, croppedBitmap.hasAlpha())
+            compositedBitmap = if (pipOverlays.isNotEmpty()) {
+                compositePipOverlaysOntoBitmap(
+                    context = context,
+                    baseBitmap = croppedBitmap,
+                    pipOverlays = pipOverlays,
+                    timelinePositionMs = timelinePositionMs
+                )
+            } else {
+                croppedBitmap
+            }
+
+            val outputSpec = resolveCompressSpec(formatOption, compositedBitmap.hasAlpha())
             outFile = CropExportsRepository(context).createImageExportFile(outputSpec.extension)
 
-            finalBitmap = if (!outputSpec.supportsAlpha && croppedBitmap.hasAlpha()) {
-                val targetColorSpace = croppedBitmap.colorSpace
+            finalBitmap = if (!outputSpec.supportsAlpha && compositedBitmap.hasAlpha()) {
+                val targetColorSpace = compositedBitmap.colorSpace
                     ?: android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
                 val opaque = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888, false, targetColorSpace)
                 val canvas = Canvas(opaque)
                 canvas.drawColor(Color.BLACK)
-                canvas.drawBitmap(croppedBitmap, 0f, 0f, null)
+                canvas.drawBitmap(compositedBitmap, 0f, 0f, null)
                 opaque
             } else {
-                croppedBitmap
+                compositedBitmap
             }
 
             coroutineContext.ensureActive()
@@ -122,10 +139,114 @@ object ImageCropProcessor {
             runCatching { outFile?.delete() }
             CropExportState.Error(t.message ?: "Failed to crop and export image.")
         } finally {
-            if (finalBitmap != null && finalBitmap !== croppedBitmap) {
+            if (finalBitmap != null && finalBitmap !== compositedBitmap && finalBitmap !== croppedBitmap) {
                 runCatching { finalBitmap.recycle() }
             }
+            if (compositedBitmap != null && compositedBitmap !== croppedBitmap) {
+                runCatching { compositedBitmap.recycle() }
+            }
             runCatching { croppedBitmap?.recycle() }
+        }
+    }
+
+    private fun compositePipOverlaysOntoBitmap(
+        context: Context,
+        baseBitmap: Bitmap,
+        pipOverlays: List<PipExportSpec>,
+        timelinePositionMs: Long
+    ): Bitmap {
+        val baseMutable = if (baseBitmap.isMutable && baseBitmap.config == Bitmap.Config.ARGB_8888) {
+            baseBitmap
+        } else {
+            baseBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        }
+        val outW = baseMutable.width.toFloat().coerceAtLeast(1f)
+        val outH = baseMutable.height.toFloat().coerceAtLeast(1f)
+        val canvas = Canvas(baseMutable)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        for (pip in pipOverlays) {
+            val totalDurMs = pip.segments.sumOf { it.durationMs }.coerceAtLeast(1L)
+            val relMs = timelinePositionMs - pip.timelineStartMs
+            val isVisibleAtPlayhead = if (pip.segments.isEmpty()) {
+                true
+            } else {
+                relMs in 0L..totalDurMs
+            }
+            if (!isVisibleAtPlayhead) continue
+
+            val pipBitmap = if (pip.mediaType == CropMediaType.IMAGE) {
+                decodeCroppedBitmapFast(context, pip.uri, pip.cropRect)
+            } else {
+                val sourceMs = resolveSegmentSourceMs(pip.segments, relMs.coerceAtLeast(0L))
+                extractCroppedVideoFrame(context, pip.uri, sourceMs, pip.cropRect)
+            } ?: continue
+
+            try {
+                val pipCropAspect = ((pip.cropRect.widthFraction * pip.displayWidth) /
+                    (pip.cropRect.heightFraction * pip.displayHeight).coerceAtLeast(1f))
+                    .coerceIn(0.05f, 20f)
+                val boxW = (pip.boxWidthFraction.coerceIn(0.05f, 1.5f) * outW).coerceAtLeast(2f)
+                val boxH = (boxW / pipCropAspect).coerceAtLeast(2f)
+                val cx = pip.boxCenterX * outW
+                val cy = pip.boxCenterY * outH
+                val dstRect = RectF(cx - boxW * 0.5f, cy - boxH * 0.5f, cx + boxW * 0.5f, cy + boxH * 0.5f)
+                paint.alpha = (pip.opacity.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+                canvas.drawBitmap(pipBitmap, null, dstRect, paint)
+            } finally {
+                runCatching { pipBitmap.recycle() }
+            }
+        }
+        return baseMutable
+    }
+
+    private fun resolveSegmentSourceMs(segments: List<TimelineSegment>, relMs: Long): Long {
+        if (segments.isEmpty()) return relMs.coerceAtLeast(0L)
+        var acc = 0L
+        for (seg in segments) {
+            val dur = seg.durationMs
+            if (relMs <= acc + dur) {
+                return (seg.sourceStartMs + (relMs - acc)).coerceIn(seg.sourceStartMs, seg.sourceEndMs)
+            }
+            acc += dur
+        }
+        return segments.last().sourceEndMs
+    }
+
+    private fun extractCroppedVideoFrame(
+        context: Context,
+        uri: android.net.Uri,
+        sourceMs: Long,
+        cropRect: NormalizedCropRect
+    ): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            if (pfd != null) {
+                pfd.use { retriever.setDataSource(it.fileDescriptor) }
+            } else {
+                retriever.setDataSource(context, uri)
+            }
+            val raw = retriever.getFrameAtTime(sourceMs * 1_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: return null
+            val isFullCrop = cropRect.left <= 0.001f &&
+                cropRect.top <= 0.001f &&
+                cropRect.right >= 0.999f &&
+                cropRect.bottom >= 0.999f
+            if (isFullCrop) return raw
+            val w = raw.width
+            val h = raw.height
+            val l = (cropRect.left * w).roundToInt().coerceIn(0, w - 1)
+            val t = (cropRect.top * h).roundToInt().coerceIn(0, h - 1)
+            val r = (cropRect.right * w).roundToInt().coerceIn(l + 1, w)
+            val b = (cropRect.bottom * h).roundToInt().coerceIn(t + 1, h)
+            val sub = Bitmap.createBitmap(raw, l, t, (r - l).coerceAtLeast(1), (b - t).coerceAtLeast(1))
+            if (sub !== raw) runCatching { raw.recycle() }
+            sub
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 

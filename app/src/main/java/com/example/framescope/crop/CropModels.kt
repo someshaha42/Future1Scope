@@ -99,6 +99,52 @@ data class NormalizedCropRect(
     val heightFraction: Float get() = (bottom - top).coerceIn(0.0001f, 1f)
 }
 
+@Serializable
+data class TimelineSegment(
+    val id: String,
+    val sourceStartMs: Long,
+    val sourceEndMs: Long
+) {
+    val durationMs: Long get() = (sourceEndMs - sourceStartMs).coerceAtLeast(1L)
+}
+
+data class PipOverlayTrack(
+    val id: String,
+    val media: ImportedMediaInfo,
+    val previewBitmap: android.graphics.Bitmap? = null,
+    val timelineStartMs: Long = 0L,
+    val segments: List<TimelineSegment>,
+    val boxCenterX: Float = 0.5f,
+    val boxCenterY: Float = 0.5f,
+    val boxWidthFraction: Float = 0.42f,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+    val aspectRatio: CropAspectRatio = CropAspectRatio.FREE,
+    val customAspectWidth: String = "4",
+    val customAspectHeight: String = "3",
+    val volume: Float = 1f,
+    val opacity: Float = 1f,
+    val thumbnails: List<android.graphics.Bitmap> = emptyList()
+) {
+    val totalDurationMs: Long
+        get() = segments.sumOf { it.durationMs }.coerceAtLeast(0L)
+}
+
+data class PipExportSpec(
+    val id: String,
+    val uri: Uri,
+    val mediaType: CropMediaType,
+    val displayWidth: Int,
+    val displayHeight: Int,
+    val timelineStartMs: Long,
+    val segments: List<TimelineSegment>,
+    val boxCenterX: Float,
+    val boxCenterY: Float,
+    val boxWidthFraction: Float,
+    val cropRect: NormalizedCropRect,
+    val volume: Float,
+    val opacity: Float
+)
+
 data class ImportedMediaInfo(
     val uri: Uri,
     val displayName: String,

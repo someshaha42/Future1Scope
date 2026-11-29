@@ -47,8 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.automirrored.rounded.VolumeOff
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
@@ -146,8 +145,7 @@ import kotlin.math.roundToInt
 
 private enum class ActiveFloatingCropSlider {
     NONE,
-    OPACITY,
-    VOLUME
+    OPACITY
 }
 
 @Composable
@@ -196,6 +194,20 @@ fun CropToolScreen(
                 )
             }
             viewModel.importMedia(uri)
+        }
+    }
+
+    val pipGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            viewModel.importPipMedia(uri)
         }
     }
 
@@ -626,7 +638,7 @@ fun CropToolScreen(
                                 isPreviewMode = state.isPreviewMode,
                                 canvasAspectRatio = state.activeCanvasAspectRatio,
                                 cropCompositionAspectRatio = state.cropCompositionAspectRatio,
-                                lockedAspectRatio = state.activeAspectRatioValue,
+                                lockedAspectRatio = state.activeSelectedAspectRatioValue,
                                 maxWorkspaceHeightDp = maxWorkspaceHeightDp,
                                 isVideoPlaying = state.isVideoPlaying,
                                 videoVolume = state.videoVolume,
@@ -641,25 +653,25 @@ fun CropToolScreen(
                                 onPanChanged = viewModel::updatePan,
                                 onVideoPositionChanged = viewModel::updateVideoPosition,
                                 onSeekHandled = viewModel::clearSeekRequest,
-                                onVideoPlaybackEnded = { viewModel.setVideoPlaying(false) }
+                                onVideoPlaybackEnded = { viewModel.setVideoPlaying(false) },
+                                mainSegments = state.mainSegments,
+                                pipTracks = state.pipTracks,
+                                selectedTrackId = state.selectedTrackId,
+                                currentTimelinePositionMs = state.currentVideoPositionMs,
+                                isTimelineScrubbing = state.isTimelineScrubbing,
+                                onSelectTrack = { trackId -> viewModel.selectTrackAndSegment(trackId) },
+                                onPipBoxChanged = viewModel::updateSelectedPipBox
                             )
 
-                            val effectiveSlider = when {
-                                activeFloatingSlider == ActiveFloatingCropSlider.VOLUME && media.mediaType != CropMediaType.VIDEO ->
-                                    ActiveFloatingCropSlider.NONE
-                                else -> activeFloatingSlider
-                            }
-
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = effectiveSlider != ActiveFloatingCropSlider.NONE,
+                                visible = activeFloatingSlider == ActiveFloatingCropSlider.OPACITY,
                                 enter = fadeIn() + slideInVertically { it / 2 },
                                 exit = fadeOut() + slideOutVertically { it / 2 },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                             ) {
-                                val isOpacitySlider = effectiveSlider == ActiveFloatingCropSlider.OPACITY
-                                val sliderValue = if (isOpacitySlider) state.outsideOverlayOpacity else state.videoVolume
+                                val sliderValue = state.outsideOverlayOpacity
                                 val sliderPct = (sliderValue * 100f).roundToInt().coerceIn(0, 100)
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -667,7 +679,7 @@ fun CropToolScreen(
                                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag(if (isOpacitySlider) "crop_opacity_floating_bar" else "crop_volume_floating_bar")
+                                        .testTag("crop_opacity_floating_bar")
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -677,19 +689,13 @@ fun CropToolScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (isOpacitySlider) {
-                                                Icons.Rounded.Contrast
-                                            } else if (state.videoVolume <= 0.01f) {
-                                                Icons.AutoMirrored.Rounded.VolumeOff
-                                            } else {
-                                                Icons.AutoMirrored.Rounded.VolumeUp
-                                            },
-                                            contentDescription = if (isOpacitySlider) "Outside mask opacity" else "Video volume",
+                                            imageVector = Icons.Rounded.Contrast,
+                                            contentDescription = "Outside mask opacity",
                                             tint = FrameScopeColors.SelectionBlue,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
-                                            text = if (isOpacitySlider) "Opacity" else "Volume",
+                                            text = "Opacity",
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 11.5.sp
@@ -700,11 +706,7 @@ fun CropToolScreen(
                                         Slider(
                                             value = sliderValue.coerceIn(0f, 1f),
                                             onValueChange = { nextVal ->
-                                                if (isOpacitySlider) {
-                                                    viewModel.setOutsideOverlayOpacity(nextVal)
-                                                } else {
-                                                    viewModel.setVideoVolume(nextVal)
-                                                }
+                                                viewModel.setOutsideOverlayOpacity(nextVal)
                                             },
                                             valueRange = 0f..1f,
                                             colors = SliderDefaults.colors(
@@ -714,7 +716,7 @@ fun CropToolScreen(
                                             ),
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .testTag(if (isOpacitySlider) "crop_opacity_slider" else "crop_volume_slider")
+                                                .testTag("crop_opacity_slider")
                                         )
                                         Text(
                                             text = "$sliderPct%",
@@ -795,55 +797,45 @@ fun CropToolScreen(
                                     }
                                 }
 
-                                if (media.mediaType == CropMediaType.VIDEO) {
-                                    val isVolumeOpen = activeFloatingSlider == ActiveFloatingCropSlider.VOLUME
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isVolumeOpen) {
-                                            FrameScopeColors.SelectionBlue
-                                        } else {
-                                            FrameScopeColors.InnerSurface
-                                        },
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isVolumeOpen) {
-                                                FrameScopeColors.SelectionBlue
-                                            } else {
-                                                FrameScopeColors.BorderSubtle
-                                            }
-                                        ),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                activeFloatingSlider = if (isVolumeOpen) {
-                                                    ActiveFloatingCropSlider.NONE
-                                                } else {
-                                                    ActiveFloatingCropSlider.VOLUME
-                                                }
-                                            }
-                                            .testTag("crop_volume_button")
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (state.videoVolume <= 0.01f) {
-                                                    Icons.AutoMirrored.Rounded.VolumeOff
-                                                } else {
-                                                    Icons.AutoMirrored.Rounded.VolumeUp
-                                                },
-                                                contentDescription = "Adjust video volume",
-                                                tint = if (isVolumeOpen) Color.White else FrameScopeColors.SelectionBlue,
-                                                modifier = Modifier.size(18.dp)
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = FrameScopeColors.InnerSurface,
+                                    border = BorderStroke(1.dp, FrameScopeColors.BorderSubtle),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            pipGalleryLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                                             )
                                         }
+                                        .testTag("crop_media_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                                            contentDescription = "Add PIP media from gallery",
+                                            tint = FrameScopeColors.SelectionBlue,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Text(
+                                            text = "Media",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = FrameScopeColors.TextPrimary,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
 
-                            if (media.mediaType == CropMediaType.VIDEO) {
+                            if (media.mediaType == CropMediaType.VIDEO || state.pipTracks.isNotEmpty()) {
                                 Surface(
                                     shape = CircleShape,
                                     color = FrameScopeColors.SelectionBlueTint,
@@ -962,9 +954,9 @@ fun CropToolScreen(
                         }
 
                         AspectRatioSection(
-                            selected = state.aspectRatio,
-                            customWidth = state.customAspectWidth,
-                            customHeight = state.customAspectHeight,
+                            selected = state.activeAspectRatio,
+                            customWidth = state.activeCustomAspectWidth,
+                            customHeight = state.activeCustomAspectHeight,
                             customError = state.customAspectError,
                             enabled = true,
                             aspectRatioSupport = state.aspectRatioSupport,
@@ -972,16 +964,38 @@ fun CropToolScreen(
                             onCustomChanged = viewModel::updateCustomAspectRatio
                         )
 
-                        if (media.mediaType == CropMediaType.VIDEO) {
-                            VideoTimelineSection(
-                                durationMs = media.durationMs,
+                        if (media.mediaType == CropMediaType.VIDEO || state.pipTracks.isNotEmpty()) {
+                            CropTimelineBar(
+                                sourceDurationMs = media.durationMs,
+                                totalTimelineDurationMs = state.totalTimelineDurationMs,
                                 trimStartMs = state.trimStartMs,
                                 trimEndMs = state.trimEndMs,
                                 currentPositionMs = state.currentVideoPositionMs,
+                                mainMediaType = media.mediaType,
+                                mainSegments = state.mainSegments,
+                                mainThumbnails = state.mainThumbnails,
+                                pipTracks = state.pipTracks,
+                                selectedTrackId = state.selectedTrackId,
+                                selectedSegmentId = state.selectedSegmentId,
+                                selectedTrackVolume = state.activeSelectedVolume,
+                                timelineZoomDpPerSec = state.timelineZoomDpPerSec,
+                                onScrubStart = viewModel::beginTimelineScrub,
+                                onScrubTo = viewModel::scrubTimelineTo,
+                                onScrubEnd = viewModel::endTimelineScrub,
                                 onSeek = viewModel::seekVideo,
-                                onTrimRangeChanged = viewModel::updateTrimRange
+                                onTrimRangeChanged = viewModel::updateTrimRange,
+                                onTimelineZoomChanged = viewModel::setTimelineZoom,
+                                onSelectTrackAndSegment = viewModel::selectTrackAndSegment,
+                                onSplitAtPlayhead = viewModel::splitSelectedTrackAtPlayhead,
+                                onDeleteSegment = viewModel::deleteSegment,
+                                onDeleteSelected = viewModel::deleteSelectedSegmentOrTrack,
+                                onMergeSegments = viewModel::mergeAdjacentSegments,
+                                onSelectedVolumeChanged = viewModel::setSelectedTrackVolume,
+                                onResetSelectedTrack = viewModel::resetSelectedTrack,
+                                onPipStartMoved = viewModel::updatePipTimelineStart
                             )
-                        } else {
+                        }
+                        if (media.mediaType == CropMediaType.IMAGE) {
                             ImageFormatSection(
                                 options = media.imageExportOptions,
                                 selected = state.selectedImageFormat,

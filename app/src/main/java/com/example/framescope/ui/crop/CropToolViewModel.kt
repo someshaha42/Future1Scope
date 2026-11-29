@@ -29,14 +29,19 @@ import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
 import com.example.framescope.crop.CropProjectsRepository
 import com.example.framescope.crop.CropShareExportReady
+import com.example.framescope.crop.CropTimelineThumbnails
 import com.example.framescope.crop.CropWorkspaceExportRequest
 import com.example.framescope.crop.ImageCropProcessor
 import com.example.framescope.crop.ImageExportFormatOption
 import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.crop.NormalizedCropRect
+import com.example.framescope.crop.PipExportSpec
+import com.example.framescope.crop.PipOverlayTrack
+import com.example.framescope.crop.TimelineSegment
 import com.example.framescope.crop.VideoBitrateMode
 import com.example.framescope.crop.VideoExportFormatOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +52,8 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToInt
+
+const val MAIN_TRACK_ID = "main_track"
 
 data class CropToolUiState(
     val isLoadingMedia: Boolean = false,
@@ -81,6 +88,13 @@ data class CropToolUiState(
     val trimEndMs: Long = 0L,
     val currentVideoPositionMs: Long = 0L,
     val seekRequestMs: Long? = null,
+    val mainSegments: List<TimelineSegment> = emptyList(),
+    val mainThumbnails: List<Bitmap> = emptyList(),
+    val pipTracks: List<PipOverlayTrack> = emptyList(),
+    val selectedTrackId: String = MAIN_TRACK_ID,
+    val selectedSegmentId: String? = null,
+    val isTimelineScrubbing: Boolean = false,
+    val timelineZoomDpPerSec: Float = 38f,
     val bitrateMode: VideoBitrateMode = VideoBitrateMode.ORIGINAL_PRESERVATION,
     val customBitrateMbps: Float = 12f,
     val selectedImageFormat: ImageExportFormatOption? = null,
@@ -157,6 +171,47 @@ data class CropToolUiState(
             .groupingBy { it.projectId }
             .eachCount()
 
+    val selectedPipTrack: PipOverlayTrack?
+        get() = pipTracks.firstOrNull { it.id == selectedTrackId }
+
+    val activeCropRect: NormalizedCropRect
+        get() = selectedPipTrack?.cropRect ?: cropRect
+
+    val activeAspectRatio: CropAspectRatio
+        get() = selectedPipTrack?.aspectRatio ?: aspectRatio
+
+    val activeCustomAspectWidth: String
+        get() = selectedPipTrack?.customAspectWidth ?: customAspectWidth
+
+    val activeCustomAspectHeight: String
+        get() = selectedPipTrack?.customAspectHeight ?: customAspectHeight
+
+    val activeSelectedVolume: Float
+        get() = selectedPipTrack?.volume ?: videoVolume
+
+    val totalTimelineDurationMs: Long
+        get() {
+            val info = media ?: return 0L
+            val mainDur = if (info.mediaType == CropMediaType.VIDEO) {
+                if (mainSegments.isNotEmpty()) {
+                    mainSegments.sumOf { it.durationMs }
+                } else {
+                    info.durationMs
+                }
+            } else {
+                if (pipTracks.isNotEmpty()) 5_000L else 0L
+            }
+            val pipMaxEnd = pipTracks.maxOfOrNull { it.timelineStartMs + it.totalDurationMs } ?: 0L
+            return maxOf(mainDur, pipMaxEnd).coerceAtLeast(0L)
+        }
+
+    val activeTimelineSourceMs: Long
+        get() = timelineMsToMainSourceMs(
+            segments = mainSegments,
+            timelineMs = currentVideoPositionMs,
+            fallbackDurationMs = media?.durationMs ?: 0L
+        )
+
     val currentExportSignature: String
         get() {
             val info = media ?: return ""
@@ -171,6 +226,27 @@ data class CropToolUiState(
                 }
             }
             val pid = currentProjectId ?: info.uri.toString()
+            val segSig = mainSegments.joinToString(",") { "${it.sourceStartMs}-${it.sourceEndMs}" }
+            val pipSig = pipTracks.joinToString(";") { pip ->
+                val pSeg = pip.segments.joinToString(",") { "${it.sourceStartMs}-${it.sourceEndMs}" }
+                String.format(
+                    Locale.US,
+                    "%s:%s:%d:%.3f,%.3f,%.3f:%.3f,%.3f,%.3f,%.3f:%s:%.2f:%.2f",
+                    pip.id,
+                    pip.media.uri.toString(),
+                    pip.timelineStartMs,
+                    pip.boxCenterX,
+                    pip.boxCenterY,
+                    pip.boxWidthFraction,
+                    pip.cropRect.left,
+                    pip.cropRect.top,
+                    pip.cropRect.right,
+                    pip.cropRect.bottom,
+                    pSeg,
+                    pip.volume,
+                    pip.opacity
+                )
+            }
             return listOf(
                 pid,
                 info.mediaType.name,
@@ -183,12 +259,14 @@ data class CropToolUiState(
                     cropRect.bottom
                 ),
                 "${outputWidth}x${outputHeight}",
-                if (info.mediaType == CropMediaType.VIDEO) "${trimStartMs}-${trimEndMs}" else "0-0",
+                if (info.mediaType == CropMediaType.VIDEO) "${trimStartMs}-${trimEndMs}:$segSig" else "0-0:$currentVideoPositionMs",
                 formatLabel,
                 selectedImageFormat?.id?.name ?: "",
                 selectedVideoFormat?.container?.name ?: "",
                 bitrateMode.name,
-                String.format(Locale.US, "%.2f", customBitrateMbps)
+                String.format(Locale.US, "%.2f", customBitrateMbps),
+                String.format(Locale.US, "%.2f", videoVolume),
+                pipSig
             ).joinToString("|")
         }
 
@@ -241,6 +319,20 @@ data class CropToolUiState(
             else -> aspectRatio.ratio
         }
 
+    val activeSelectedAspectRatioValue: Float?
+        get() {
+            val pip = selectedPipTrack ?: return activeAspectRatioValue
+            return when (pip.aspectRatio) {
+                CropAspectRatio.FREE -> null
+                CropAspectRatio.CUSTOM -> {
+                    val w = pip.customAspectWidth.toFloatOrNull()
+                    val h = pip.customAspectHeight.toFloatOrNull()
+                    if (w != null && h != null && w > 0f && h > 0f) w / h else null
+                }
+                else -> pip.aspectRatio.ratio
+            }
+        }
+
     val activeCanvasAspectRatio: Float
         get() {
             val info = media
@@ -274,6 +366,38 @@ data class CropToolUiState(
         }
 }
 
+fun timelineMsToMainSourceMs(
+    segments: List<TimelineSegment>,
+    timelineMs: Long,
+    fallbackDurationMs: Long
+): Long {
+    if (segments.isEmpty()) return timelineMs.coerceIn(0L, fallbackDurationMs.coerceAtLeast(0L))
+    var acc = 0L
+    for (seg in segments) {
+        val dur = seg.durationMs
+        if (timelineMs <= acc + dur) {
+            return (seg.sourceStartMs + (timelineMs - acc)).coerceIn(seg.sourceStartMs, seg.sourceEndMs)
+        }
+        acc += dur
+    }
+    return segments.last().sourceEndMs
+}
+
+fun mainSourceMsToTimelineMs(
+    segments: List<TimelineSegment>,
+    sourceMs: Long
+): Long? {
+    if (segments.isEmpty()) return sourceMs.coerceAtLeast(0L)
+    var acc = 0L
+    for (seg in segments) {
+        if (sourceMs in seg.sourceStartMs..seg.sourceEndMs) {
+            return acc + (sourceMs - seg.sourceStartMs)
+        }
+        acc += seg.durationMs
+    }
+    return null
+}
+
 class CropToolViewModel(
     private val appContext: Context
 ) : ViewModel() {
@@ -286,6 +410,7 @@ class CropToolViewModel(
     private val undoStack = ArrayDeque<CropEditSnapshot>()
     private val redoStack = ArrayDeque<CropEditSnapshot>()
     private var pendingGestureStartSnapshot: CropEditSnapshot? = null
+    private var mainThumbJob: Job? = null
 
     init {
         val caps = DeviceCapabilityEngine.probeCropCapabilities(appContext)
@@ -356,10 +481,13 @@ class CropToolViewModel(
     }
 
     private fun CropToolUiState.withDynamicSupport(): CropToolUiState {
+        val targetMedia = selectedPipTrack?.media ?: media
+        val targetCustomW = selectedPipTrack?.customAspectWidth ?: customAspectWidth
+        val targetCustomH = selectedPipTrack?.customAspectHeight ?: customAspectHeight
         val aspectSupport = DeviceCapabilityEngine.probeAspectRatiosForMedia(
-            media = media,
-            customWidth = customAspectWidth,
-            customHeight = customAspectHeight
+            media = targetMedia,
+            customWidth = targetCustomW,
+            customHeight = targetCustomH
         )
         val bitrateSupport = if (media?.mediaType == CropMediaType.VIDEO) {
             DeviceCapabilityEngine.probeCropVideoBitrateModes(
@@ -673,6 +801,28 @@ class CropToolViewModel(
 
                 val projectTitle = CropExportsRepository(appContext).formatClockDateTitle(System.currentTimeMillis())
 
+                val initialSegs = if (info.mediaType == CropMediaType.VIDEO && info.durationMs > 0L) {
+                    listOf(
+                        TimelineSegment(
+                            id = "main_seg_${UUID.randomUUID()}",
+                            sourceStartMs = 0L,
+                            sourceEndMs = info.durationMs
+                        )
+                    )
+                } else if (info.mediaType == CropMediaType.IMAGE) {
+                    listOf(
+                        TimelineSegment(
+                            id = "main_seg_${UUID.randomUUID()}",
+                            sourceStartMs = 0L,
+                            sourceEndMs = 5_000L
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+
+                recycleMediaThumbnails(_uiState.value)
+
                 _uiState.update { prev ->
                     prev.copy(
                         isLoadingMedia = false,
@@ -703,6 +853,13 @@ class CropToolViewModel(
                         trimEndMs = info.durationMs,
                         currentVideoPositionMs = 0L,
                         seekRequestMs = null,
+                        mainSegments = initialSegs,
+                        mainThumbnails = emptyList(),
+                        pipTracks = emptyList(),
+                        selectedTrackId = MAIN_TRACK_ID,
+                        selectedSegmentId = initialSegs.firstOrNull()?.id,
+                        isTimelineScrubbing = false,
+                        timelineZoomDpPerSec = 38f,
                         bitrateMode = VideoBitrateMode.ORIGINAL_PRESERVATION,
                         customBitrateMbps = initialCustomMbps,
                         selectedImageFormat = info.imageExportOptions.firstOrNull(),
@@ -713,6 +870,8 @@ class CropToolViewModel(
                         highlightedExportJobId = null
                     ).withDynamicSupport()
                 }
+
+                loadMainThumbnailsAsync(info)
 
                 val record = buildProjectRecordFromState(_uiState.value)
                 if (record != null) {
@@ -855,6 +1014,28 @@ class CropToolViewModel(
                     null
                 }
 
+                val openSegs = if (info.mediaType == CropMediaType.VIDEO && restoredTrimEnd > restoredTrimStart) {
+                    listOf(
+                        TimelineSegment(
+                            id = "main_seg_${UUID.randomUUID()}",
+                            sourceStartMs = restoredTrimStart,
+                            sourceEndMs = restoredTrimEnd
+                        )
+                    )
+                } else if (info.mediaType == CropMediaType.IMAGE) {
+                    listOf(
+                        TimelineSegment(
+                            id = "main_seg_${UUID.randomUUID()}",
+                            sourceStartMs = 0L,
+                            sourceEndMs = 5_000L
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+
+                recycleMediaThumbnails(_uiState.value)
+
                 _uiState.update { prev ->
                     prev.copy(
                         isLoadingMedia = false,
@@ -884,12 +1065,19 @@ class CropToolViewModel(
                         videoVolume = 1f,
                         trimStartMs = restoredTrimStart,
                         trimEndMs = restoredTrimEnd,
-                        currentVideoPositionMs = restoredTrimStart,
+                        currentVideoPositionMs = 0L,
                         seekRequestMs = if (info.mediaType == CropMediaType.VIDEO && restoredTrimStart > 0L) {
                             restoredTrimStart
                         } else {
                             null
                         },
+                        mainSegments = openSegs,
+                        mainThumbnails = emptyList(),
+                        pipTracks = emptyList(),
+                        selectedTrackId = MAIN_TRACK_ID,
+                        selectedSegmentId = openSegs.firstOrNull()?.id,
+                        isTimelineScrubbing = false,
+                        timelineZoomDpPerSec = 38f,
                         bitrateMode = VideoBitrateMode.ORIGINAL_PRESERVATION,
                         customBitrateMbps = restoredBitrateMbps,
                         selectedImageFormat = savedImageFormat,
@@ -899,6 +1087,8 @@ class CropToolViewModel(
                         persistedExportedSignature = persistedSigIfValid
                     ).withHistoryFlags().withDynamicSupport()
                 }
+
+                loadMainThumbnailsAsync(info)
             }
         }
     }
@@ -948,21 +1138,52 @@ class CropToolViewModel(
         persistCurrentProjectAsync()
     }
 
+    private fun loadMainThumbnailsAsync(info: ImportedMediaInfo) {
+        mainThumbJob?.cancel()
+        mainThumbJob = viewModelScope.launch {
+            val thumbs = CropTimelineThumbnails.extractThumbnailStrip(
+                context = appContext,
+                media = info,
+                count = 18
+            )
+            _uiState.update { state ->
+                if (state.media?.uri == info.uri) {
+                    state.copy(mainThumbnails = thumbs)
+                } else {
+                    thumbs.forEach { runCatching { it.recycle() } }
+                    state
+                }
+            }
+        }
+    }
+
+    private fun recycleMediaThumbnails(state: CropToolUiState) {
+        state.mainThumbnails.forEach { runCatching { it.recycle() } }
+        state.pipTracks.forEach { pip ->
+            runCatching { pip.previewBitmap?.recycle() }
+            pip.thumbnails.forEach { runCatching { it.recycle() } }
+        }
+    }
+
     fun toggleVideoPlayPause() {
         _uiState.update { state ->
-            if (state.media?.mediaType != CropMediaType.VIDEO) return@update state
+            val info = state.media ?: return@update state
+            val canPlay = info.mediaType == CropMediaType.VIDEO || state.pipTracks.isNotEmpty()
+            if (!canPlay) return@update state
             val nextPlay = !state.isVideoPlaying
+            val totalDur = state.totalTimelineDurationMs
             val curPos = state.currentVideoPositionMs
-            val start = state.trimStartMs
-            val end = if (state.trimEndMs > start) state.trimEndMs else state.media.durationMs
-            val seekTarget = if (nextPlay && (curPos < start || (end > 0L && curPos >= end))) {
-                start
+            val resetPos = if (nextPlay && totalDur > 0L && curPos >= totalDur - 40L) 0L else curPos
+            val seekSource = if (nextPlay && info.mediaType == CropMediaType.VIDEO) {
+                timelineMsToMainSourceMs(state.mainSegments, resetPos, info.durationMs)
             } else {
                 null
             }
             state.copy(
                 isVideoPlaying = nextPlay,
-                seekRequestMs = seekTarget ?: state.seekRequestMs
+                isTimelineScrubbing = false,
+                currentVideoPositionMs = resetPos,
+                seekRequestMs = seekSource ?: state.seekRequestMs
             )
         }
     }
@@ -972,25 +1193,117 @@ class CropToolViewModel(
     }
 
     fun setVideoVolume(volume: Float) {
-        _uiState.update { it.copy(videoVolume = volume.coerceIn(0f, 1f)) }
+        setSelectedTrackVolume(volume)
+    }
+
+    fun setSelectedTrackVolume(volume: Float) {
+        val clamped = volume.coerceIn(0f, 1f)
+        _uiState.update { state ->
+            val trackId = state.selectedTrackId
+            if (trackId == MAIN_TRACK_ID) {
+                state.copy(videoVolume = clamped)
+            } else {
+                state.copy(
+                    pipTracks = state.pipTracks.map { pip ->
+                        if (pip.id == trackId) pip.copy(volume = clamped) else pip
+                    }
+                )
+            }
+        }
     }
 
     fun setOutsideOverlayOpacity(opacity: Float) {
         _uiState.update { it.copy(outsideOverlayOpacity = opacity.coerceIn(0f, 1f)) }
     }
 
-    fun updateVideoPosition(positionMs: Long) {
-        _uiState.update { it.copy(currentVideoPositionMs = positionMs) }
+    fun updateVideoPosition(sourceOrTimelineMs: Long) {
+        val state = _uiState.value
+        val info = state.media ?: return
+        if (info.mediaType == CropMediaType.IMAGE) {
+            val total = state.totalTimelineDurationMs
+            _uiState.update {
+                it.copy(currentVideoPositionMs = sourceOrTimelineMs.coerceIn(0L, total.coerceAtLeast(0L)))
+            }
+            return
+        }
+        val mappedTimeline = mainSourceMsToTimelineMs(state.mainSegments, sourceOrTimelineMs)
+            ?: state.currentVideoPositionMs
+        _uiState.update {
+            it.copy(
+                currentVideoPositionMs = mappedTimeline.coerceIn(
+                    0L,
+                    it.totalTimelineDurationMs.coerceAtLeast(0L)
+                )
+            )
+        }
+    }
+
+    fun beginTimelineScrub() {
+        _uiState.update {
+            it.copy(
+                isVideoPlaying = false,
+                isTimelineScrubbing = true
+            )
+        }
+    }
+
+    fun scrubTimelineTo(timelineMs: Long) {
+        val state = _uiState.value
+        val info = state.media ?: return
+        val total = state.totalTimelineDurationMs.coerceAtLeast(1L)
+        val clampedTimeline = timelineMs.coerceIn(0L, total)
+        val sourceTarget = if (info.mediaType == CropMediaType.VIDEO) {
+            timelineMsToMainSourceMs(state.mainSegments, clampedTimeline, info.durationMs)
+        } else {
+            null
+        }
+        _uiState.update {
+            it.copy(
+                isVideoPlaying = false,
+                isTimelineScrubbing = true,
+                currentVideoPositionMs = clampedTimeline,
+                seekRequestMs = sourceTarget
+            )
+        }
+    }
+
+    fun endTimelineScrub() {
+        val state = _uiState.value
+        val info = state.media
+        val sourceTarget = if (info?.mediaType == CropMediaType.VIDEO) {
+            timelineMsToMainSourceMs(state.mainSegments, state.currentVideoPositionMs, info.durationMs)
+        } else {
+            null
+        }
+        _uiState.update {
+            it.copy(
+                isTimelineScrubbing = false,
+                seekRequestMs = sourceTarget ?: it.seekRequestMs
+            )
+        }
+    }
+
+    fun setTimelineZoom(dpPerSec: Float) {
+        _uiState.update {
+            it.copy(timelineZoomDpPerSec = dpPerSec.coerceIn(14f, 180f))
+        }
     }
 
     fun seekVideo(positionMs: Long, autoPlay: Boolean) {
-        val duration = _uiState.value.media?.durationMs ?: return
-        val clamped = positionMs.coerceIn(0L, duration.coerceAtLeast(0L))
-        _uiState.update { state ->
-            state.copy(
-                currentVideoPositionMs = clamped,
-                seekRequestMs = clamped,
-                isVideoPlaying = if (autoPlay) true else state.isVideoPlaying
+        val state = _uiState.value
+        val info = state.media ?: return
+        val total = state.totalTimelineDurationMs.coerceAtLeast(0L)
+        val clampedTimeline = positionMs.coerceIn(0L, total)
+        val sourceMs = if (info.mediaType == CropMediaType.VIDEO) {
+            timelineMsToMainSourceMs(state.mainSegments, clampedTimeline, info.durationMs)
+        } else {
+            null
+        }
+        _uiState.update { s ->
+            s.copy(
+                currentVideoPositionMs = clampedTimeline,
+                seekRequestMs = sourceMs,
+                isVideoPlaying = if (autoPlay) true else s.isVideoPlaying
             )
         }
     }
@@ -1000,19 +1313,367 @@ class CropToolViewModel(
     }
 
     fun updateTrimRange(startMs: Long, endMs: Long) {
-        val duration = _uiState.value.media?.durationMs ?: return
+        val state = _uiState.value
+        val info = state.media ?: return
+        val duration = if (info.mediaType == CropMediaType.VIDEO) info.durationMs else state.totalTimelineDurationMs
+        if (duration <= 0L) return
         val minSpan = minOf(500L, duration)
         val clampedStart = startMs.coerceIn(0L, (duration - minSpan).coerceAtLeast(0L))
         val clampedEnd = endMs.coerceIn((clampedStart + minSpan).coerceAtMost(duration), duration)
-        _uiState.update { state ->
-            val adjustedPos = state.currentVideoPositionMs.coerceIn(clampedStart, clampedEnd)
-            state.copy(
+        val newSegments = if (info.mediaType == CropMediaType.VIDEO) {
+            listOf(
+                TimelineSegment(
+                    id = "main_seg_${UUID.randomUUID()}",
+                    sourceStartMs = clampedStart,
+                    sourceEndMs = clampedEnd
+                )
+            )
+        } else {
+            state.mainSegments
+        }
+        val seekSource = if (info.mediaType == CropMediaType.VIDEO) {
+            timelineMsToMainSourceMs(newSegments, state.currentVideoPositionMs, duration)
+        } else null
+        _uiState.update { prev ->
+            val maxDur = (clampedEnd - clampedStart).coerceAtLeast(0L)
+            prev.copy(
                 trimStartMs = clampedStart,
                 trimEndMs = clampedEnd,
-                currentVideoPositionMs = adjustedPos
+                mainSegments = newSegments,
+                selectedSegmentId = newSegments.firstOrNull()?.id ?: prev.selectedSegmentId,
+                currentVideoPositionMs = prev.currentVideoPositionMs.coerceIn(0L, maxDur),
+                seekRequestMs = seekSource ?: prev.seekRequestMs
             )
         }
         persistCurrentProjectAsync()
+    }
+
+    fun selectTrackAndSegment(trackId: String, segmentId: String? = null) {
+        _uiState.update { state ->
+            val validTrack = trackId == MAIN_TRACK_ID || state.pipTracks.any { it.id == trackId }
+            val resolvedTrack = if (validTrack) trackId else MAIN_TRACK_ID
+            val resolvedSeg = segmentId ?: if (resolvedTrack == MAIN_TRACK_ID) {
+                state.mainSegments.firstOrNull()?.id
+            } else {
+                state.pipTracks.firstOrNull { it.id == resolvedTrack }?.segments?.firstOrNull()?.id
+            }
+            state.copy(
+                selectedTrackId = resolvedTrack,
+                selectedSegmentId = resolvedSeg
+            ).withDynamicSupport()
+        }
+    }
+
+    fun importPipMedia(uri: Uri) {
+        viewModelScope.launch {
+            val inspected = CropMediaInspector.inspect(appContext, uri)
+            inspected.onFailure { err ->
+                _uiState.update { it.copy(message = err.message ?: "Unable to import PIP media.") }
+            }.onSuccess { pipInfo ->
+                val previewBmp = CropTimelineThumbnails.extractSinglePreviewBitmap(
+                    context = appContext,
+                    media = pipInfo,
+                    timeMs = 0L,
+                    maxDimension = 720
+                )
+                val pipId = "pip_${UUID.randomUUID()}"
+                val pipDurMs = if (pipInfo.mediaType == CropMediaType.VIDEO && pipInfo.durationMs > 0L) {
+                    pipInfo.durationMs
+                } else {
+                    4_000L
+                }
+                val firstSeg = TimelineSegment(
+                    id = "pip_seg_${UUID.randomUUID()}",
+                    sourceStartMs = 0L,
+                    sourceEndMs = pipDurMs
+                )
+                val insertAtMs = _uiState.value.currentVideoPositionMs.coerceAtLeast(0L)
+                val newTrack = PipOverlayTrack(
+                    id = pipId,
+                    media = pipInfo,
+                    previewBitmap = previewBmp,
+                    timelineStartMs = insertAtMs,
+                    segments = listOf(firstSeg)
+                )
+                _uiState.update { prev ->
+                    prev.copy(
+                        isVideoPlaying = false,
+                        pipTracks = prev.pipTracks + newTrack,
+                        selectedTrackId = pipId,
+                        selectedSegmentId = firstSeg.id
+                    ).withDynamicSupport()
+                }
+
+                // Async thumbnail filmstrip for PIP track
+                launch {
+                    val thumbs = CropTimelineThumbnails.extractThumbnailStrip(
+                        context = appContext,
+                        media = pipInfo,
+                        count = 14
+                    )
+                    _uiState.update { state ->
+                        val exists = state.pipTracks.any { it.id == pipId }
+                        if (!exists) {
+                            thumbs.forEach { runCatching { it.recycle() } }
+                            state
+                        } else {
+                            state.copy(
+                                pipTracks = state.pipTracks.map { pip ->
+                                    if (pip.id == pipId) pip.copy(thumbnails = thumbs) else pip
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun splitSelectedTrackAtPlayhead() {
+        val state = _uiState.value
+        val playheadMs = state.currentVideoPositionMs
+        val minPartMs = 250L
+
+        if (state.selectedTrackId == MAIN_TRACK_ID) {
+            if (state.media?.mediaType != CropMediaType.VIDEO || state.mainSegments.isEmpty()) {
+                _uiState.update { it.copy(message = "Select a video segment on the timeline to split.") }
+                return
+            }
+            var acc = 0L
+            var splitDone = false
+            var newSelectedSegId: String? = null
+            val nextSegments = buildList {
+                for (seg in state.mainSegments) {
+                    val dur = seg.durationMs
+                    val segEndInTimeline = acc + dur
+                    if (!splitDone && playheadMs > acc + minPartMs && playheadMs < segEndInTimeline - minPartMs) {
+                        val cutSourceMs = seg.sourceStartMs + (playheadMs - acc)
+                        val left = TimelineSegment(seg.id, seg.sourceStartMs, cutSourceMs)
+                        val right = TimelineSegment("main_seg_${UUID.randomUUID()}", cutSourceMs, seg.sourceEndMs)
+                        add(left)
+                        add(right)
+                        newSelectedSegId = right.id
+                        splitDone = true
+                    } else {
+                        add(seg)
+                    }
+                    acc = segEndInTimeline
+                }
+            }
+            if (!splitDone) {
+                _uiState.update { it.copy(message = "Move playhead inside a clip to split it.") }
+                return
+            }
+            _uiState.update {
+                it.copy(
+                    isVideoPlaying = false,
+                    mainSegments = nextSegments,
+                    selectedSegmentId = newSelectedSegId
+                )
+            }
+            return
+        }
+
+        val pip = state.pipTracks.firstOrNull { it.id == state.selectedTrackId } ?: return
+        val relMs = playheadMs - pip.timelineStartMs
+        var acc = 0L
+        var splitDone = false
+        var newSelectedSegId: String? = null
+        val nextPipSegments = buildList {
+            for (seg in pip.segments) {
+                val dur = seg.durationMs
+                val segEndRel = acc + dur
+                if (!splitDone && relMs > acc + minPartMs && relMs < segEndRel - minPartMs) {
+                    val cutSourceMs = seg.sourceStartMs + (relMs - acc)
+                    val left = TimelineSegment(seg.id, seg.sourceStartMs, cutSourceMs)
+                    val right = TimelineSegment("pip_seg_${UUID.randomUUID()}", cutSourceMs, seg.sourceEndMs)
+                    add(left)
+                    add(right)
+                    newSelectedSegId = right.id
+                    splitDone = true
+                } else {
+                    add(seg)
+                }
+                acc = segEndRel
+            }
+        }
+        if (!splitDone) {
+            _uiState.update { it.copy(message = "Move playhead inside the PIP clip to split it.") }
+            return
+        }
+        _uiState.update { prev ->
+            prev.copy(
+                isVideoPlaying = false,
+                pipTracks = prev.pipTracks.map { t ->
+                    if (t.id == pip.id) t.copy(segments = nextPipSegments) else t
+                },
+                selectedSegmentId = newSelectedSegId
+            )
+        }
+    }
+
+    fun deleteSegment(trackId: String, segmentId: String) {
+        val state = _uiState.value
+        if (trackId == MAIN_TRACK_ID) {
+            if (state.mainSegments.size <= 1) {
+                _uiState.update { it.copy(message = "At least one segment must remain on the main track.") }
+                return
+            }
+            val nextSegs = state.mainSegments.filterNot { it.id == segmentId }
+            val newStart = nextSegs.first().sourceStartMs
+            val newEnd = nextSegs.last().sourceEndMs
+            val newTotal = nextSegs.sumOf { it.durationMs }.coerceAtLeast(1L)
+            val clampedPos = state.currentVideoPositionMs.coerceIn(0L, newTotal)
+            val nextSourceMs = timelineMsToMainSourceMs(nextSegs, clampedPos, state.media?.durationMs ?: 0L)
+            _uiState.update {
+                it.copy(
+                    isVideoPlaying = false,
+                    mainSegments = nextSegs,
+                    trimStartMs = newStart,
+                    trimEndMs = newEnd,
+                    selectedSegmentId = nextSegs.firstOrNull()?.id,
+                    currentVideoPositionMs = clampedPos,
+                    seekRequestMs = nextSourceMs
+                )
+            }
+            persistCurrentProjectAsync()
+            return
+        }
+
+        val pip = state.pipTracks.firstOrNull { it.id == trackId } ?: return
+        if (pip.segments.size <= 1) {
+            runCatching { pip.previewBitmap?.recycle() }
+            pip.thumbnails.forEach { runCatching { it.recycle() } }
+            _uiState.update { prev ->
+                prev.copy(
+                    isVideoPlaying = false,
+                    pipTracks = prev.pipTracks.filterNot { it.id == trackId },
+                    selectedTrackId = MAIN_TRACK_ID,
+                    selectedSegmentId = prev.mainSegments.firstOrNull()?.id
+                ).withDynamicSupport()
+            }
+        } else {
+            val nextPipSegs = pip.segments.filterNot { it.id == segmentId }
+            _uiState.update { prev ->
+                prev.copy(
+                    isVideoPlaying = false,
+                    pipTracks = prev.pipTracks.map { t ->
+                        if (t.id == trackId) t.copy(segments = nextPipSegs) else t
+                    },
+                    selectedSegmentId = nextPipSegs.firstOrNull()?.id
+                )
+            }
+        }
+    }
+
+    fun deleteSelectedSegmentOrTrack() {
+        val state = _uiState.value
+        if (state.selectedTrackId == MAIN_TRACK_ID) {
+            val targetSegId = state.selectedSegmentId ?: run {
+                var acc = 0L
+                val p = state.currentVideoPositionMs
+                state.mainSegments.firstOrNull { seg ->
+                    val end = acc + seg.durationMs
+                    val hit = p in acc..end
+                    acc = end
+                    hit
+                }?.id
+            } ?: return
+            deleteSegment(MAIN_TRACK_ID, targetSegId)
+        } else {
+            val pip = state.pipTracks.firstOrNull { it.id == state.selectedTrackId } ?: return
+            val targetSegId = state.selectedSegmentId ?: pip.segments.firstOrNull()?.id ?: return
+            deleteSegment(pip.id, targetSegId)
+        }
+    }
+
+    fun mergeAdjacentSegments(trackId: String, leftSegId: String, rightSegId: String) {
+        val state = _uiState.value
+        fun mergeList(list: List<TimelineSegment>): List<TimelineSegment> {
+            val idx = list.indexOfFirst { it.id == leftSegId }
+            if (idx < 0 || idx + 1 >= list.size || list[idx + 1].id != rightSegId) return list
+            val merged = TimelineSegment(leftSegId, list[idx].sourceStartMs, list[idx + 1].sourceEndMs)
+            return list.take(idx) + merged + list.drop(idx + 2)
+        }
+        if (trackId == MAIN_TRACK_ID) {
+            val merged = mergeList(state.mainSegments)
+            _uiState.update {
+                it.copy(
+                    mainSegments = merged,
+                    selectedSegmentId = leftSegId
+                )
+            }
+        } else {
+            _uiState.update { prev ->
+                prev.copy(
+                    pipTracks = prev.pipTracks.map { pip ->
+                        if (pip.id == trackId) pip.copy(segments = mergeList(pip.segments)) else pip
+                    },
+                    selectedSegmentId = leftSegId
+                )
+            }
+        }
+    }
+
+    fun resetSelectedTrack() {
+        val state = _uiState.value
+        if (state.selectedTrackId == MAIN_TRACK_ID) {
+            resetCropSelection()
+        } else {
+            _uiState.update { prev ->
+                prev.copy(
+                    pipTracks = prev.pipTracks.map { pip ->
+                        if (pip.id == prev.selectedTrackId) {
+                            pip.copy(
+                                cropRect = NormalizedCropRect(0f, 0f, 1f, 1f),
+                                aspectRatio = CropAspectRatio.FREE,
+                                boxCenterX = 0.5f,
+                                boxCenterY = 0.5f,
+                                boxWidthFraction = 0.42f,
+                                volume = 1f
+                            )
+                        } else {
+                            pip
+                        }
+                    }
+                ).withDynamicSupport()
+            }
+        }
+    }
+
+    fun updateSelectedPipBox(centerX: Float, centerY: Float, widthFraction: Float) {
+        val targetId = _uiState.value.selectedTrackId
+        if (targetId == MAIN_TRACK_ID) return
+        _uiState.update { prev ->
+            prev.copy(
+                pipTracks = prev.pipTracks.map { pip ->
+                    if (pip.id == targetId) {
+                        pip.copy(
+                            boxCenterX = centerX.coerceIn(0.02f, 0.98f),
+                            boxCenterY = centerY.coerceIn(0.02f, 0.98f),
+                            boxWidthFraction = widthFraction.coerceIn(0.08f, 1.25f)
+                        )
+                    } else {
+                        pip
+                    }
+                }
+            )
+        }
+    }
+
+    fun updatePipTimelineStart(trackId: String, newStartMs: Long) {
+        _uiState.update { prev ->
+            val maxStart = (prev.totalTimelineDurationMs - 200L).coerceAtLeast(0L)
+            prev.copy(
+                pipTracks = prev.pipTracks.map { pip ->
+                    if (pip.id == trackId) {
+                        pip.copy(timelineStartMs = newStartMs.coerceIn(0L, maxStart))
+                    } else {
+                        pip
+                    }
+                }
+            )
+        }
     }
 
     fun updateTransform(newZoom: Float, newPan: Offset) {
@@ -1041,13 +1702,50 @@ class CropToolViewModel(
                 right = newCrop.right.coerceIn(l + minSpan, 1f),
                 bottom = newCrop.bottom.coerceIn(t + minSpan, 1f)
             )
-            state.copy(cropRect = sanitized).withHistoryFlags()
+            if (state.selectedTrackId == MAIN_TRACK_ID) {
+                state.copy(cropRect = sanitized).withHistoryFlags()
+            } else {
+                state.copy(
+                    pipTracks = state.pipTracks.map { pip ->
+                        if (pip.id == state.selectedTrackId) pip.copy(cropRect = sanitized) else pip
+                    }
+                )
+            }
         }
     }
 
     fun selectAspectRatio(ratio: CropAspectRatio) {
         val stateBefore = _uiState.value
-        val info = stateBefore.media ?: return
+        val activePip = stateBefore.selectedPipTrack
+        val info = activePip?.media ?: stateBefore.media ?: return
+
+        if (activePip != null) {
+            val targetRatio = when (ratio) {
+                CropAspectRatio.CUSTOM -> {
+                    val w = activePip.customAspectWidth.toFloatOrNull()
+                    val h = activePip.customAspectHeight.toFloatOrNull()
+                    if (w != null && h != null && w > 0f && h > 0f) w / h else 1f
+                }
+                CropAspectRatio.FREE -> null
+                else -> ratio.ratio
+            }
+            val centered = if (targetRatio == null) {
+                activePip.cropRect
+            } else {
+                computeCenteredCropRect(info.displayWidth, info.displayHeight, targetRatio)
+            }
+            _uiState.update { prev ->
+                prev.copy(
+                    customAspectError = null,
+                    pipTracks = prev.pipTracks.map { pip ->
+                        if (pip.id == activePip.id) {
+                            pip.copy(aspectRatio = ratio, cropRect = centered)
+                        } else pip
+                    }
+                ).withDynamicSupport()
+            }
+            return
+        }
 
         val prevSnap = stateBefore.toSnapshot()
         if (ratio == CropAspectRatio.CUSTOM) {
@@ -1092,21 +1790,36 @@ class CropToolViewModel(
         val cleanH = heightStr.filter { it.isDigit() || it == '.' }
         val wVal = cleanW.toFloatOrNull()
         val hVal = cleanH.toFloatOrNull()
-        val info = stateBefore.media
+        val activePip = stateBefore.selectedPipTrack
+        val info = activePip?.media ?: stateBefore.media
 
         if (wVal == null || hVal == null || wVal <= 0f || hVal <= 0f) {
-            _uiState.update {
-                it.copy(
-                    aspectRatio = CropAspectRatio.CUSTOM,
-                    customAspectWidth = cleanW,
-                    customAspectHeight = cleanH,
-                    customAspectError = "Enter positive ratio numbers"
-                ).withDynamicSupport()
+            _uiState.update { prev ->
+                if (activePip != null) {
+                    prev.copy(
+                        customAspectError = "Enter positive ratio numbers",
+                        pipTracks = prev.pipTracks.map { pip ->
+                            if (pip.id == activePip.id) {
+                                pip.copy(
+                                    aspectRatio = CropAspectRatio.CUSTOM,
+                                    customAspectWidth = cleanW,
+                                    customAspectHeight = cleanH
+                                )
+                            } else pip
+                        }
+                    ).withDynamicSupport()
+                } else {
+                    prev.copy(
+                        aspectRatio = CropAspectRatio.CUSTOM,
+                        customAspectWidth = cleanW,
+                        customAspectHeight = cleanH,
+                        customAspectError = "Enter positive ratio numbers"
+                    ).withDynamicSupport()
+                }
             }
             return
         }
 
-        val prevSnap = stateBefore.toSnapshot()
         val targetRatio = (wVal / hVal).coerceIn(0.05f, 20f)
         val centered = if (info != null) {
             computeCenteredCropRect(info.displayWidth, info.displayHeight, targetRatio)
@@ -1114,6 +1827,26 @@ class CropToolViewModel(
             NormalizedCropRect()
         }
 
+        if (activePip != null) {
+            _uiState.update { prev ->
+                prev.copy(
+                    customAspectError = null,
+                    pipTracks = prev.pipTracks.map { pip ->
+                        if (pip.id == activePip.id) {
+                            pip.copy(
+                                aspectRatio = CropAspectRatio.CUSTOM,
+                                customAspectWidth = cleanW,
+                                customAspectHeight = cleanH,
+                                cropRect = centered
+                            )
+                        } else pip
+                    }
+                ).withDynamicSupport()
+            }
+            return
+        }
+
+        val prevSnap = stateBefore.toSnapshot()
         val nextState = stateBefore.copy(
             aspectRatio = CropAspectRatio.CUSTOM,
             customAspectWidth = cleanW,
@@ -1251,6 +1984,24 @@ class CropToolViewModel(
             }
         }
 
+        val pipSpecs = state.pipTracks.map { pip ->
+            PipExportSpec(
+                id = pip.id,
+                uri = pip.media.uri,
+                mediaType = pip.media.mediaType,
+                displayWidth = pip.media.displayWidth,
+                displayHeight = pip.media.displayHeight,
+                timelineStartMs = pip.timelineStartMs,
+                segments = pip.segments,
+                boxCenterX = pip.boxCenterX,
+                boxCenterY = pip.boxCenterY,
+                boxWidthFraction = pip.boxWidthFraction,
+                cropRect = pip.cropRect,
+                volume = pip.volume,
+                opacity = pip.opacity
+            )
+        }
+
         val request = CropWorkspaceExportRequest(
             media = media,
             cropRect = state.cropRect,
@@ -1261,7 +2012,11 @@ class CropToolViewModel(
             outputHeight = state.outputHeight,
             trimStartMs = state.trimStartMs,
             trimEndMs = state.trimEndMs,
-            projectRecord = record
+            projectRecord = record,
+            mainSegments = if (media.mediaType == CropMediaType.VIDEO) state.mainSegments else emptyList(),
+            mainVolume = state.videoVolume,
+            pipOverlays = pipSpecs,
+            timelinePositionMs = state.currentVideoPositionMs
         )
         val job = CropExportManager.enqueueWorkspaceExport(
             projectId = projectId,
@@ -1631,6 +2386,7 @@ class CropToolViewModel(
 
     override fun onCleared() {
         runCatching { _uiState.value.previewBitmap?.recycle() }
+        recycleMediaThumbnails(_uiState.value)
         _uiState.value.projectThumbnails.values.forEach { bmp ->
             runCatching { bmp.recycle() }
         }

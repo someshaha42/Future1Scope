@@ -1528,13 +1528,13 @@ internal fun ProjectSourceSettingsDialog(
     )
 }
 
-private enum class TrimTimeBound {
+internal enum class TrimTimeBound {
     START,
     END
 }
 
 @Composable
-private fun TrimTimeInputDialog(
+internal fun TrimTimeInputDialog(
     bound: TrimTimeBound,
     durationMs: Long,
     currentStartMs: Long,

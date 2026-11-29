@@ -1,6 +1,7 @@
 package com.example.framescope.ui.crop
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -28,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,9 +37,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -68,11 +70,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import com.example.framescope.crop.CropAspectRatio
 import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.ImportedMediaInfo
 import com.example.framescope.crop.NormalizedCropRect
+import com.example.framescope.crop.PipOverlayTrack
+import com.example.framescope.crop.TimelineSegment
 import com.example.framescope.ui.theme.FrameScopeColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -120,13 +126,49 @@ fun CropWorkspaceCanvas(
     onVideoPositionChanged: (Long) -> Unit,
     onSeekHandled: () -> Unit,
     onVideoPlaybackEnded: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    mainSegments: List<TimelineSegment> = emptyList(),
+    pipTracks: List<PipOverlayTrack> = emptyList(),
+    selectedTrackId: String = MAIN_TRACK_ID,
+    currentTimelinePositionMs: Long = 0L,
+    isTimelineScrubbing: Boolean = false,
+    onSelectTrack: (String) -> Unit = {},
+    onPipBoxChanged: (Float, Float, Float) -> Unit = { _, _, _ -> }
 ) {
     val density = LocalDensity.current
     val cornerHitRadiusPx = with(density) { 40.dp.toPx() }
     val edgeHitRadiusPx = with(density) { 30.dp.toPx() }
     val minCropPx = with(density) { 42.dp.toPx() }
     val innerMarginPx = with(density) { 12.dp.toPx() }
+
+    // Clock ticker when base media is an IMAGE with active PIP layers playing
+    val latestIsPlaying by rememberUpdatedState(isVideoPlaying)
+    val latestTimelinePosMs by rememberUpdatedState(currentTimelinePositionMs)
+    val latestOnVideoPosChanged by rememberUpdatedState(onVideoPositionChanged)
+    val pipMaxEndMs = pipTracks.maxOfOrNull { it.timelineStartMs + it.totalDurationMs } ?: 0L
+    val imagePlaybackDurationMs = if (media.mediaType == CropMediaType.IMAGE && pipTracks.isNotEmpty()) {
+        maxOf(5_000L, pipMaxEndMs)
+    } else {
+        0L
+    }
+    LaunchedEffect(media.uri, media.mediaType, isVideoPlaying, imagePlaybackDurationMs) {
+        if (media.mediaType != CropMediaType.IMAGE || !isVideoPlaying || imagePlaybackDurationMs <= 0L) {
+            return@LaunchedEffect
+        }
+        var currentMs = latestTimelinePosMs.coerceIn(0L, imagePlaybackDurationMs)
+        var lastTick = SystemClock.uptimeMillis()
+        while (isActive && latestIsPlaying) {
+            delay(33L)
+            val now = SystemClock.uptimeMillis()
+            val dt = (now - lastTick).coerceIn(1L, 120L)
+            lastTick = now
+            currentMs += dt
+            if (currentMs >= imagePlaybackDurationMs) {
+                currentMs = 0L
+            }
+            latestOnVideoPosChanged(currentMs)
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth(),
@@ -211,6 +253,29 @@ fun CropWorkspaceCanvas(
         val mediaWidthDp = with(density) { activeMediaW.toDp() }
         val mediaHeightDp = with(density) { activeMediaH.toDp() }
 
+        // Main cropped output container in viewport coordinates (where PIP overlays live)
+        val editCropCanvasRect = Rect(
+            left = editMediaLeft + cropRect.left * editMediaW,
+            top = editMediaTop + cropRect.top * editMediaH,
+            right = editMediaLeft + cropRect.right * editMediaW,
+            bottom = editMediaTop + cropRect.bottom * editMediaH
+        )
+        val previewOutputW = (cropBaseW * previewZoomScale).coerceAtLeast(1f)
+        val previewOutputH = (cropBaseH * previewZoomScale).coerceAtLeast(1f)
+        val previewCropCanvasRect = Rect(
+            left = (canvasWidthPx - previewOutputW) * 0.5f,
+            top = (canvasHeightPx - previewOutputH) * 0.5f,
+            right = (canvasWidthPx + previewOutputW) * 0.5f,
+            bottom = (canvasHeightPx + previewOutputH) * 0.5f
+        )
+        val activePipContainerRect = if (isPreviewMode) previewCropCanvasRect else editCropCanvasRect
+
+        val visiblePipTracks = pipTracks.filter { pip ->
+            val dur = pip.totalDurationMs
+            if (dur <= 0L) true
+            else currentTimelinePositionMs in pip.timelineStartMs..(pip.timelineStartMs + dur)
+        }
+
         // Generous pan range when zoomed so corners & edges can always be centered in every direction.
         val maxPanX = if (zoom > 1.001f) canvasWidthPx * zoom * 0.5f else canvasWidthPx * 0.25f
         val maxPanY = if (zoom > 1.001f) canvasHeightPx * zoom * 0.5f else canvasHeightPx * 0.25f
@@ -240,6 +305,11 @@ fun CropWorkspaceCanvas(
         val latestPreviewBaseH by rememberUpdatedState(previewBaseH)
         val latestPreviewZoom by rememberUpdatedState(previewZoomScale)
         val latestSrcRatio by rememberUpdatedState(srcRatio)
+        val latestVisiblePips by rememberUpdatedState(visiblePipTracks)
+        val latestSelectedTrackId by rememberUpdatedState(selectedTrackId)
+        val latestPipContainer by rememberUpdatedState(activePipContainerRect)
+        val latestOnSelectTrack by rememberUpdatedState(onSelectTrack)
+        val latestOnPipBoxChanged by rememberUpdatedState(onPipBoxChanged)
 
         val workspaceBorderColor = when {
             isPreviewMode -> FrameScopeColors.SelectionBlue
@@ -265,11 +335,149 @@ fun CropWorkspaceCanvas(
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
                         firstDown.consume()
 
+                        // Normal Zoom Mode: crop handles & PIP selection locked; 1-finger pans, 2-finger zooms.
+                        if (latestZoomEnabled && !latestPreviewMode) {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressedChanges = event.changes.filter { it.pressed }
+                                if (pressedChanges.isEmpty()) break
+
+                                if (pressedChanges.size >= 2) {
+                                    val zoomDelta = event.calculateZoom()
+                                    val panDelta = event.calculatePan()
+                                    val safeDelta = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
+                                    val nextZoom = (latestZoom * safeDelta).coerceIn(1f, 10_000f)
+                                    val nextMaxX = if (nextZoom > 1.001f) latestCanvasW * nextZoom * 0.5f else latestCanvasW * 0.25f
+                                    val nextMaxY = if (nextZoom > 1.001f) latestCanvasH * nextZoom * 0.5f else latestCanvasH * 0.25f
+                                    val nextPan = Offset(
+                                        x = (latestPan.x + panDelta.x).coerceIn(-nextMaxX, nextMaxX),
+                                        y = (latestPan.y + panDelta.y).coerceIn(-nextMaxY, nextMaxY)
+                                    )
+                                    onTransformChanged(nextZoom, nextPan)
+                                    pressedChanges.forEach { it.consume() }
+                                } else {
+                                    val primary = pressedChanges.first()
+                                    val screenDelta = primary.positionChange()
+                                    if (screenDelta != Offset.Zero) {
+                                        primary.consume()
+                                        val curZoom = latestZoom.coerceAtLeast(1f)
+                                        val maxX = if (curZoom > 1.001f) latestCanvasW * curZoom * 0.5f else latestCanvasW * 0.25f
+                                        val maxY = if (curZoom > 1.001f) latestCanvasH * curZoom * 0.5f else latestCanvasH * 0.25f
+                                        val nextPan = Offset(
+                                            x = (latestPan.x + screenDelta.x).coerceIn(-maxX, maxX),
+                                            y = (latestPan.y + screenDelta.y).coerceIn(-maxY, maxY)
+                                        )
+                                        onPanChanged(nextPan)
+                                    }
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        // Map touch into viewport coordinates
+                        val z = if (latestPreviewMode) 1f else latestZoom.coerceAtLeast(1f)
+                        val pan = if (latestPreviewMode) Offset.Zero else latestPan
+                        val cx = latestCanvasW / 2f
+                        val cy = latestCanvasH / 2f
+                        val localDown = Offset(
+                            x = cx + (firstDown.position.x - cx - pan.x) / z,
+                            y = cy + (firstDown.position.y - cy - pan.y) / z
+                        )
+
+                        // 1) Check if touch hits a visible PIP overlay (prioritize currently selected PIP)
+                        val container = latestPipContainer
+                        val orderedPips = latestVisiblePips.sortedByDescending { it.id == latestSelectedTrackId }
+                        var hitPip: PipOverlayTrack? = null
+                        var hitPipTarget = CropDragTarget.NONE
+                        for (pip in orderedPips) {
+                            val pipRect = computePipDisplayRect(pip, container)
+                            val target = hitTestCropTarget(
+                                pos = localDown,
+                                rect = pipRect,
+                                cornerRadius = (cornerHitRadiusPx * 0.8f) / z,
+                                edgeRadius = (edgeHitRadiusPx * 0.75f) / z
+                            )
+                            if (target != CropDragTarget.NONE && target != CropDragTarget.OUTSIDE_CROP) {
+                                hitPip = pip
+                                hitPipTarget = target
+                                break
+                            }
+                        }
+
+                        if (hitPip != null) {
+                            val activePipId = hitPip.id
+                            if (latestSelectedTrackId != activePipId) {
+                                latestOnSelectTrack(activePipId)
+                            }
+                            onCropGestureStart()
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressedChanges = event.changes.filter { it.pressed }
+                                    if (pressedChanges.isEmpty()) break
+
+                                    val currentPip = latestVisiblePips.firstOrNull { it.id == activePipId }
+                                        ?: break
+                                    val curContainer = latestPipContainer
+                                    val containerW = curContainer.width.coerceAtLeast(1f)
+                                    val containerH = curContainer.height.coerceAtLeast(1f)
+
+                                    if (pressedChanges.size >= 2) {
+                                        val zoomDelta = event.calculateZoom()
+                                        val panDelta = event.calculatePan()
+                                        val safeZoom = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
+                                        val nextWFrac = (currentPip.boxWidthFraction * safeZoom).coerceIn(0.08f, 1.25f)
+                                        val nextCx = (currentPip.boxCenterX + (panDelta.x / z) / containerW).coerceIn(0.02f, 0.98f)
+                                        val nextCy = (currentPip.boxCenterY + (panDelta.y / z) / containerH).coerceIn(0.02f, 0.98f)
+                                        latestOnPipBoxChanged(nextCx, nextCy, nextWFrac)
+                                        pressedChanges.forEach { it.consume() }
+                                    } else {
+                                        val primary = pressedChanges.first()
+                                        val screenDelta = primary.positionChange()
+                                        if (screenDelta != Offset.Zero) {
+                                            primary.consume()
+                                            val dxView = screenDelta.x / z
+                                            val dyView = screenDelta.y / z
+                                            if (latestPreviewMode || hitPipTarget == CropDragTarget.CENTER_CONTENT) {
+                                                // Move PIP overlay smoothly over canvas
+                                                val nextCx = (currentPip.boxCenterX + dxView / containerW).coerceIn(0.02f, 0.98f)
+                                                val nextCy = (currentPip.boxCenterY + dyView / containerH).coerceIn(0.02f, 0.98f)
+                                                latestOnPipBoxChanged(nextCx, nextCy, currentPip.boxWidthFraction)
+                                            } else {
+                                                // Adjust PIP crop rectangle via corner/edge handles
+                                                val pipRect = computePipDisplayRect(currentPip, curContainer)
+                                                val fullW = (pipRect.width / currentPip.cropRect.widthFraction).coerceAtLeast(1f)
+                                                val fullH = (pipRect.height / currentPip.cropRect.heightFraction).coerceAtLeast(1f)
+                                                val pipSrcRatio = (currentPip.media.displayWidth.toFloat() /
+                                                    currentPip.media.displayHeight.toFloat().coerceAtLeast(1f)).coerceIn(0.05f, 20f)
+                                                val pipLockedRatio = resolvePipLockedAspectRatio(currentPip)
+                                                val updatedCrop = computeResizedCropRect(
+                                                    current = currentPip.cropRect,
+                                                    target = hitPipTarget,
+                                                    dx = dxView / fullW,
+                                                    dy = dyView / fullH,
+                                                    minWFrac = 0.08f,
+                                                    minHFrac = 0.08f,
+                                                    lockedRatio = pipLockedRatio,
+                                                    sourceRatio = pipSrcRatio
+                                                )
+                                                onCropChanged(updatedCrop)
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                onCropGestureEnd()
+                            }
+                            return@awaitEachGesture
+                        }
+
+                        // Touch did not hit any PIP: select Main track if a PIP was selected
+                        if (latestSelectedTrackId != MAIN_TRACK_ID) {
+                            latestOnSelectTrack(MAIN_TRACK_ID)
+                        }
+
                         if (latestPreviewMode) {
-                            // Preview Mode:
-                            // - Canvas size & frame stay completely fixed (no edge/corner resizing or canvas dragging).
-                            // - 2-finger pinch zooms the media object directly inside the cropped frame.
-                            // - 1-finger drag moves the media object left/right/up/down inside the cropped frame.
                             onCropGestureStart()
                             try {
                                 while (true) {
@@ -338,55 +546,7 @@ fun CropWorkspaceCanvas(
                             return@awaitEachGesture
                         }
 
-                        if (latestZoomEnabled) {
-                            // Normal Zoom Mode: crop handles & selection box are LOCKED.
-                            // 1-finger drag ALWAYS pans the Canvas Viewport; 2-finger pinch zooms + pans.
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val pressedChanges = event.changes.filter { it.pressed }
-                                if (pressedChanges.isEmpty()) break
-
-                                if (pressedChanges.size >= 2) {
-                                    val zoomDelta = event.calculateZoom()
-                                    val panDelta = event.calculatePan()
-                                    val safeDelta = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
-                                    val nextZoom = (latestZoom * safeDelta).coerceIn(1f, 10_000f)
-                                    val nextMaxX = if (nextZoom > 1.001f) latestCanvasW * nextZoom * 0.5f else latestCanvasW * 0.25f
-                                    val nextMaxY = if (nextZoom > 1.001f) latestCanvasH * nextZoom * 0.5f else latestCanvasH * 0.25f
-                                    val nextPan = Offset(
-                                        x = (latestPan.x + panDelta.x).coerceIn(-nextMaxX, nextMaxX),
-                                        y = (latestPan.y + panDelta.y).coerceIn(-nextMaxY, nextMaxY)
-                                    )
-                                    onTransformChanged(nextZoom, nextPan)
-                                    pressedChanges.forEach { it.consume() }
-                                } else {
-                                    val primary = pressedChanges.first()
-                                    val screenDelta = primary.positionChange()
-                                    if (screenDelta != Offset.Zero) {
-                                        primary.consume()
-                                        val curZoom = latestZoom.coerceAtLeast(1f)
-                                        val maxX = if (curZoom > 1.001f) latestCanvasW * curZoom * 0.5f else latestCanvasW * 0.25f
-                                        val maxY = if (curZoom > 1.001f) latestCanvasH * curZoom * 0.5f else latestCanvasH * 0.25f
-                                        val nextPan = Offset(
-                                            x = (latestPan.x + screenDelta.x).coerceIn(-maxX, maxX),
-                                            y = (latestPan.y + screenDelta.y).coerceIn(-maxY, maxY)
-                                        )
-                                        onPanChanged(nextPan)
-                                    }
-                                }
-                            }
-                            return@awaitEachGesture
-                        }
-
-                        // Normal Crop Editing Mode: map touch into Canvas Viewport coordinates.
-                        val cx = latestCanvasW / 2f
-                        val cy = latestCanvasH / 2f
-                        val z = latestZoom.coerceAtLeast(1f)
-                        val localDown = Offset(
-                            x = cx + (firstDown.position.x - cx - latestPan.x) / z,
-                            y = cy + (firstDown.position.y - cy - latestPan.y) / z
-                        )
-
+                        // Normal Crop Editing Mode for Main Track
                         val hitRect = Rect(
                             left = latestMediaLeft + latestCrop.left * latestMediaW,
                             top = latestMediaTop + latestCrop.top * latestMediaH,
@@ -491,8 +651,7 @@ fun CropWorkspaceCanvas(
                         translationY = viewportPan.y
                     }
             ) {
-                // Locked Imported Media Object: cannot be dragged independently in Normal Mode.
-                // In Preview Mode, scaled & centered smoothly via graphicsLayer to fit the reshaped canvas.
+                // Base Main Media Layer
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(activeMediaLeft.roundToInt(), activeMediaTop.roundToInt()) }
@@ -519,7 +678,9 @@ fun CropWorkspaceCanvas(
                             videoVolume = videoVolume,
                             trimStartMs = trimStartMs,
                             trimEndMs = trimEndMs,
+                            mainSegments = mainSegments,
                             seekRequestMs = seekRequestMs,
+                            isTimelineScrubbing = isTimelineScrubbing,
                             onPositionChanged = onVideoPositionChanged,
                             onSeekHandled = onSeekHandled,
                             onPlaybackError = onVideoPlaybackEnded
@@ -527,14 +688,9 @@ fun CropWorkspaceCanvas(
                     }
                 }
 
-                // Crop Selection Overlay (hidden completely in Live Crop Preview Mode)
+                // Main Crop Scrim & Corner Brackets (rendered before PIPs so active PIPs appear inside output frame)
                 if (!isPreviewMode) {
-                    val cropCanvasRect = Rect(
-                        left = editMediaLeft + cropRect.left * editMediaW,
-                        top = editMediaTop + cropRect.top * editMediaH,
-                        right = editMediaLeft + cropRect.right * editMediaW,
-                        bottom = editMediaTop + cropRect.bottom * editMediaH
-                    )
+                    val cropCanvasRect = editCropCanvasRect
 
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val scrimColor = Color.Black.copy(alpha = outsideOverlayOpacity.coerceIn(0f, 1f))
@@ -562,9 +718,13 @@ fun CropWorkspaceCanvas(
 
                         if (cWidth > 2f && cHeight > 2f) {
                             val invZoom = 1f / zoom.coerceAtLeast(1f)
-                            val overlayAlpha = if (isZoomEnabled) 0.55f else 1f
+                            val isMainSelected = selectedTrackId == MAIN_TRACK_ID
+                            val overlayAlpha = when {
+                                isZoomEnabled -> 0.55f
+                                !isMainSelected -> 0.4f
+                                else -> 1f
+                            }
 
-                            // Ultra-thin subtle perimeter hairline so the selected region stays clean and transparent
                             drawRect(
                                 color = Color.White.copy(alpha = 0.58f * overlayAlpha),
                                 topLeft = Offset(cLeft, cTop),
@@ -572,37 +732,139 @@ fun CropWorkspaceCanvas(
                                 style = Stroke(width = 0.9.dp.toPx() * invZoom)
                             )
 
-                            // Minimal thin white square brackets at the 4 corners only (no dots, no grid, no side pills)
-                            val armLen = minOf(10.dp.toPx() * invZoom, cWidth * 0.22f, cHeight * 0.22f)
-                            val cornerStroke = Stroke(
-                                width = 1.8.dp.toPx() * invZoom,
-                                cap = StrokeCap.Square,
-                                join = StrokeJoin.Miter
-                            )
-                            val cornerColor = Color.White.copy(alpha = 0.96f * overlayAlpha)
-                            val cornerPath = Path().apply {
-                                // Top-Left
-                                moveTo(cLeft, cTop + armLen)
-                                lineTo(cLeft, cTop)
-                                lineTo(cLeft + armLen, cTop)
-                                // Top-Right
-                                moveTo(cRight - armLen, cTop)
-                                lineTo(cRight, cTop)
-                                lineTo(cRight, cTop + armLen)
-                                // Bottom-Left
-                                moveTo(cLeft, cBottom - armLen)
-                                lineTo(cLeft, cBottom)
-                                lineTo(cLeft + armLen, cBottom)
-                                // Bottom-Right
-                                moveTo(cRight - armLen, cBottom)
-                                lineTo(cRight, cBottom)
-                                lineTo(cRight, cBottom - armLen)
+                            if (isMainSelected) {
+                                val armLen = minOf(10.dp.toPx() * invZoom, cWidth * 0.22f, cHeight * 0.22f)
+                                val cornerStroke = Stroke(
+                                    width = 1.8.dp.toPx() * invZoom,
+                                    cap = StrokeCap.Square,
+                                    join = StrokeJoin.Miter
+                                )
+                                val cornerColor = Color.White.copy(alpha = 0.96f * overlayAlpha)
+                                val cornerPath = Path().apply {
+                                    moveTo(cLeft, cTop + armLen)
+                                    lineTo(cLeft, cTop)
+                                    lineTo(cLeft + armLen, cTop)
+                                    moveTo(cRight - armLen, cTop)
+                                    lineTo(cRight, cTop)
+                                    lineTo(cRight, cTop + armLen)
+                                    moveTo(cLeft, cBottom - armLen)
+                                    lineTo(cLeft, cBottom)
+                                    lineTo(cLeft + armLen, cBottom)
+                                    moveTo(cRight - armLen, cBottom)
+                                    lineTo(cRight, cBottom)
+                                    lineTo(cRight, cBottom - armLen)
+                                }
+                                drawPath(
+                                    path = cornerPath,
+                                    color = cornerColor,
+                                    style = cornerStroke
+                                )
                             }
-                            drawPath(
-                                path = cornerPath,
-                                color = cornerColor,
-                                style = cornerStroke
-                            )
+                        }
+                    }
+                }
+
+                // Active Picture-in-Picture (PIP) Overlay Layers clipped to main output frame
+                if (visiblePipTracks.isNotEmpty()) {
+                    val container = activePipContainerRect
+                    val containerW = container.width.coerceAtLeast(1f)
+                    val containerH = container.height.coerceAtLeast(1f)
+                    val containerWDp = with(density) { containerW.toDp() }
+                    val containerHDp = with(density) { containerH.toDp() }
+
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(container.left.roundToInt(), container.top.roundToInt()) }
+                            .size(containerWDp, containerHDp)
+                            .clipToBounds()
+                    ) {
+                        visiblePipTracks.forEach { pip ->
+                            key(pip.id) {
+                                val isPipSelected = selectedTrackId == pip.id
+                                val pipDispW = pip.media.displayWidth.toFloat().coerceAtLeast(1f)
+                                val pipDispH = pip.media.displayHeight.toFloat().coerceAtLeast(1f)
+                                val pipCropAspect = ((pip.cropRect.widthFraction * pipDispW) /
+                                    (pip.cropRect.heightFraction * pipDispH)).coerceIn(0.05f, 20f)
+                                val boxW = (pip.boxWidthFraction * containerW).coerceAtLeast(24f)
+                                val boxH = (boxW / pipCropAspect).coerceAtLeast(24f)
+                                val boxLeft = pip.boxCenterX * containerW - boxW * 0.5f
+                                val boxTop = pip.boxCenterY * containerH - boxH * 0.5f
+
+                                val boxWDp = with(density) { boxW.toDp() }
+                                val boxHDp = with(density) { boxH.toDp() }
+
+                                val fullW = (boxW / pip.cropRect.widthFraction).coerceAtLeast(1f)
+                                val fullH = (boxH / pip.cropRect.heightFraction).coerceAtLeast(1f)
+                                val fullWDp = with(density) { fullW.toDp() }
+                                val fullHDp = with(density) { fullH.toDp() }
+                                val innerOffX = -(pip.cropRect.left * fullW)
+                                val innerOffY = -(pip.cropRect.top * fullH)
+
+                                val relPosMs = (currentTimelinePositionMs - pip.timelineStartMs).coerceAtLeast(0L)
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(boxLeft.roundToInt(), boxTop.roundToInt()) }
+                                        .size(boxWDp, boxHDp)
+                                        .alpha(pip.opacity.coerceIn(0f, 1f))
+                                        .clipToBounds()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(innerOffX.roundToInt(), innerOffY.roundToInt()) }
+                                            .size(fullWDp, fullHDp)
+                                    ) {
+                                        if (pip.media.mediaType == CropMediaType.IMAGE && pip.previewBitmap != null) {
+                                            val bmp = remember(pip.previewBitmap) { pip.previewBitmap.asImageBitmap() }
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = pip.media.displayName,
+                                                contentScale = ContentScale.FillBounds,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else if (pip.media.mediaType == CropMediaType.VIDEO) {
+                                            PipVideoTexturePreview(
+                                                pip = pip,
+                                                isPlaying = isVideoPlaying,
+                                                relativeTimelineMs = relPosMs,
+                                                isTimelineScrubbing = isTimelineScrubbing
+                                            )
+                                        }
+                                    }
+
+                                    // Selection highlight + white corner crop brackets when selected
+                                    if (!isPreviewMode && isPipSelected) {
+                                        val pipBorderBlue = FrameScopeColors.SelectionBlue
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val invZoom = 1f / zoom.coerceAtLeast(1f)
+                                            drawRect(
+                                                color = pipBorderBlue,
+                                                style = Stroke(width = 1.6.dp.toPx() * invZoom)
+                                            )
+                                            val arm = minOf(9.dp.toPx() * invZoom, size.width * 0.25f, size.height * 0.25f)
+                                            val sw = 2.dp.toPx() * invZoom
+                                            val cornerPath = Path().apply {
+                                                moveTo(0f, arm); lineTo(0f, 0f); lineTo(arm, 0f)
+                                                moveTo(size.width - arm, 0f); lineTo(size.width, 0f); lineTo(size.width, arm)
+                                                moveTo(0f, size.height - arm); lineTo(0f, size.height); lineTo(arm, size.height)
+                                                moveTo(size.width - arm, size.height); lineTo(size.width, size.height); lineTo(size.width, size.height - arm)
+                                            }
+                                            drawPath(
+                                                path = cornerPath,
+                                                color = Color.White,
+                                                style = Stroke(width = sw, cap = StrokeCap.Square, join = StrokeJoin.Miter)
+                                            )
+                                        }
+                                    } else if (!isPreviewMode) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            drawRect(
+                                                color = Color.White.copy(alpha = 0.45f),
+                                                style = Stroke(width = 0.8.dp.toPx())
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -631,6 +893,48 @@ fun CropWorkspaceCanvas(
     }
 }
 
+private fun computePipDisplayRect(pip: PipOverlayTrack, containerRect: Rect): Rect {
+    val pipDispW = pip.media.displayWidth.toFloat().coerceAtLeast(1f)
+    val pipDispH = pip.media.displayHeight.toFloat().coerceAtLeast(1f)
+    val pipCropAspect = ((pip.cropRect.widthFraction * pipDispW) /
+        (pip.cropRect.heightFraction * pipDispH)).coerceIn(0.05f, 20f)
+    val boxW = (pip.boxWidthFraction * containerRect.width).coerceAtLeast(24f)
+    val boxH = (boxW / pipCropAspect).coerceAtLeast(24f)
+    val cx = containerRect.left + pip.boxCenterX * containerRect.width
+    val cy = containerRect.top + pip.boxCenterY * containerRect.height
+    return Rect(
+        left = cx - boxW * 0.5f,
+        top = cy - boxH * 0.5f,
+        right = cx + boxW * 0.5f,
+        bottom = cy + boxH * 0.5f
+    )
+}
+
+private fun resolvePipLockedAspectRatio(pip: PipOverlayTrack): Float? {
+    return when (pip.aspectRatio) {
+        CropAspectRatio.FREE -> null
+        CropAspectRatio.CUSTOM -> {
+            val w = pip.customAspectWidth.toFloatOrNull()
+            val h = pip.customAspectHeight.toFloatOrNull()
+            if (w != null && h != null && w > 0f && h > 0f) w / h else null
+        }
+        else -> pip.aspectRatio.ratio
+    }
+}
+
+private fun resolvePipSourceMs(segments: List<TimelineSegment>, relMs: Long): Long {
+    if (segments.isEmpty()) return relMs.coerceAtLeast(0L)
+    var acc = 0L
+    for (seg in segments) {
+        val dur = seg.durationMs
+        if (relMs <= acc + dur) {
+            return (seg.sourceStartMs + (relMs - acc)).coerceIn(seg.sourceStartMs, seg.sourceEndMs)
+        }
+        acc += dur
+    }
+    return segments.last().sourceEndMs
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun CropVideoTexturePreview(
@@ -639,7 +943,9 @@ private fun CropVideoTexturePreview(
     videoVolume: Float,
     trimStartMs: Long,
     trimEndMs: Long,
+    mainSegments: List<TimelineSegment>,
     seekRequestMs: Long?,
+    isTimelineScrubbing: Boolean,
     onPositionChanged: (Long) -> Unit,
     onSeekHandled: () -> Unit,
     onPlaybackError: () -> Unit
@@ -659,7 +965,11 @@ private fun CropVideoTexturePreview(
     val latestIsLifecycleResumed by rememberUpdatedState(isLifecycleResumed)
     val latestTrimStartMs by rememberUpdatedState(trimStartMs)
     val latestTrimEndMs by rememberUpdatedState(trimEndMs)
+    val latestSegments by rememberUpdatedState(mainSegments)
+    val latestSeekRequestMs by rememberUpdatedState(seekRequestMs)
+    val latestIsScrubbing by rememberUpdatedState(isTimelineScrubbing)
     val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    val latestOnSeekHandled by rememberUpdatedState(onSeekHandled)
     val latestOnPlaybackError by rememberUpdatedState(onPlaybackError)
 
     val exoPlayer = remember(media.uri) {
@@ -694,7 +1004,9 @@ private fun CropVideoTexturePreview(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (playbackState == Player.STATE_READY) {
                         isPrepared = true
-                        latestOnPositionChanged(player.currentPosition.coerceAtLeast(0L))
+                        if (!latestIsScrubbing) {
+                            latestOnPositionChanged(player.currentPosition.coerceAtLeast(0L))
+                        }
                     }
                 }
 
@@ -746,6 +1058,7 @@ private fun CropVideoTexturePreview(
         val player = exoPlayer ?: return@LaunchedEffect
         val shouldPlay = isPlaying && isLifecycleResumed
         if (shouldPlay) {
+            runCatching { player.setSeekParameters(SeekParameters.EXACT) }
             if (player.playbackState == Player.STATE_IDLE) {
                 player.prepare()
             }
@@ -760,30 +1073,226 @@ private fun CropVideoTexturePreview(
         exoPlayer?.volume = videoVolume.coerceIn(0f, 1f)
     }
 
-    LaunchedEffect(exoPlayer, seekRequestMs) {
-        val targetMs = seekRequestMs ?: return@LaunchedEffect
+    // Coalesced, non-cancelling live-scrubbing seek loop:
+    // Uses fast tolerance during drag + yields so TextureView renders frames continuously in real time,
+    // then snaps with SeekParameters.EXACT as soon as finger lifts.
+    LaunchedEffect(exoPlayer) {
         val player = exoPlayer ?: return@LaunchedEffect
-        runCatching {
-            player.seekTo(targetMs.coerceAtLeast(0L))
-            lastKnownPositionMs = targetMs
-            onPositionChanged(targetMs)
+        var lastDispatchedMs = Long.MIN_VALUE
+        var wasScrubbing = false
+        while (isActive) {
+            val scrubbing = latestIsScrubbing
+            val req = latestSeekRequestMs
+            if (scrubbing != wasScrubbing) {
+                wasScrubbing = scrubbing
+                runCatching {
+                    player.setSeekParameters(
+                        if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
+                    )
+                }
+                if (!scrubbing) {
+                    val exactTarget = req ?: lastKnownPositionMs
+                    runCatching {
+                        player.seekTo(exactTarget.coerceAtLeast(0L))
+                        lastKnownPositionMs = exactTarget.coerceAtLeast(0L)
+                    }
+                    lastDispatchedMs = exactTarget
+                    if (req != null) latestOnSeekHandled()
+                    delay(16L)
+                    continue
+                }
+            }
+
+            if (req != null && req != lastDispatchedMs) {
+                lastDispatchedMs = req
+                runCatching {
+                    player.setSeekParameters(
+                        if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
+                    )
+                    player.seekTo(req.coerceAtLeast(0L))
+                    lastKnownPositionMs = req.coerceAtLeast(0L)
+                }
+                latestOnSeekHandled()
+                if (scrubbing) {
+                    val startWait = SystemClock.uptimeMillis()
+                    delay(28L)
+                    while (isActive &&
+                        latestIsScrubbing &&
+                        player.playbackState == Player.STATE_BUFFERING &&
+                        SystemClock.uptimeMillis() - startWait < 60L
+                    ) {
+                        delay(12L)
+                    }
+                }
+            } else {
+                delay(12L)
+            }
         }
-        onSeekHandled()
     }
 
+    // Multi-segment playback tracker (skips deleted sections automatically)
     LaunchedEffect(exoPlayer, isPlaying, isPrepared, isLifecycleResumed, trimStartMs, trimEndMs) {
         val player = exoPlayer ?: return@LaunchedEffect
         if (!isPlaying || !isLifecycleResumed) return@LaunchedEffect
         while (isActive) {
+            val segs = latestSegments
             val pos = player.currentPosition.coerceAtLeast(0L)
-            lastKnownPositionMs = pos
-            onPositionChanged(pos)
-            if (trimEndMs > trimStartMs && pos >= trimEndMs) {
-                player.seekTo(trimStartMs.coerceAtLeast(0L))
-                lastKnownPositionMs = trimStartMs
-                onPositionChanged(trimStartMs)
+            if (segs.isNotEmpty()) {
+                val activeIdx = segs.indexOfFirst { pos in (it.sourceStartMs - 40L)..(it.sourceEndMs + 40L) }
+                if (activeIdx < 0) {
+                    val nextSeg = segs.firstOrNull { it.sourceStartMs > pos } ?: segs.first()
+                    player.seekTo(nextSeg.sourceStartMs)
+                    lastKnownPositionMs = nextSeg.sourceStartMs
+                    latestOnPositionChanged(nextSeg.sourceStartMs)
+                } else {
+                    val curSeg = segs[activeIdx]
+                    if (pos >= curSeg.sourceEndMs - 30L) {
+                        val nextSeg = if (activeIdx + 1 < segs.size) segs[activeIdx + 1] else segs.first()
+                        player.seekTo(nextSeg.sourceStartMs)
+                        lastKnownPositionMs = nextSeg.sourceStartMs
+                        latestOnPositionChanged(nextSeg.sourceStartMs)
+                    } else {
+                        lastKnownPositionMs = pos
+                        latestOnPositionChanged(pos)
+                    }
+                }
+            } else {
+                lastKnownPositionMs = pos
+                latestOnPositionChanged(pos)
+                if (latestTrimEndMs > latestTrimStartMs && pos >= latestTrimEndMs) {
+                    player.seekTo(latestTrimStartMs.coerceAtLeast(0L))
+                    lastKnownPositionMs = latestTrimStartMs
+                    latestOnPositionChanged(latestTrimStartMs)
+                }
             }
-            delay(50L)
+            delay(33L)
+        }
+    }
+
+    if (exoPlayer != null) {
+        PlayerSurface(
+            player = exoPlayer,
+            surfaceType = SURFACE_TYPE_TEXTURE_VIEW,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PipVideoTexturePreview(
+    pip: PipOverlayTrack,
+    isPlaying: Boolean,
+    relativeTimelineMs: Long,
+    isTimelineScrubbing: Boolean
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    val targetSourceMs = resolvePipSourceMs(pip.segments, relativeTimelineMs)
+    val latestTargetSourceMs by rememberUpdatedState(targetSourceMs)
+    val latestIsPlaying by rememberUpdatedState(isPlaying)
+    val latestIsScrubbing by rememberUpdatedState(isTimelineScrubbing)
+    val latestVolume by rememberUpdatedState(pip.volume.coerceIn(0f, 1f))
+    val latestResumed by rememberUpdatedState(isLifecycleResumed)
+
+    val exoPlayer = remember(pip.id, pip.media.uri) {
+        runCatching {
+            val rf = DefaultRenderersFactory(context).apply {
+                setEnableDecoderFallback(true)
+            }
+            ExoPlayer.Builder(context, rf).build().apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                volume = latestVolume
+                setMediaItem(MediaItem.fromUri(pip.media.uri))
+                if (targetSourceMs > 0L) {
+                    seekTo(targetSourceMs)
+                }
+                prepare()
+                playWhenReady = latestIsPlaying && latestResumed
+            }
+        }.getOrNull()
+    }
+
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    exoPlayer?.playWhenReady = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        onDispose {
+            runCatching { exoPlayer?.release() }
+        }
+    }
+
+    LaunchedEffect(exoPlayer, pip.volume) {
+        exoPlayer?.volume = pip.volume.coerceIn(0f, 1f)
+    }
+
+    LaunchedEffect(exoPlayer, isPlaying, isLifecycleResumed) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        player.playWhenReady = isPlaying && isLifecycleResumed
+    }
+
+    // Keep PIP video synchronized both during playback (resync if drifted > 280ms) and during live scrubbing
+    LaunchedEffect(exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        var lastSeekTarget = Long.MIN_VALUE
+        var wasScrubbing = false
+        while (isActive) {
+            val target = latestTargetSourceMs
+            val playing = latestIsPlaying && latestResumed
+            val scrubbing = latestIsScrubbing
+            if (scrubbing != wasScrubbing) {
+                wasScrubbing = scrubbing
+                runCatching {
+                    player.setSeekParameters(
+                        if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
+                    )
+                }
+                if (!scrubbing && !playing) {
+                    runCatching { player.seekTo(target) }
+                    lastSeekTarget = target
+                }
+            }
+            if (playing) {
+                val cur = player.currentPosition.coerceAtLeast(0L)
+                if (abs(cur - target) > 280L) {
+                    runCatching {
+                        player.setSeekParameters(SeekParameters.EXACT)
+                        player.seekTo(target)
+                    }
+                }
+                delay(40L)
+            } else {
+                if (abs(target - lastSeekTarget) > 8L) {
+                    lastSeekTarget = target
+                    runCatching {
+                        player.setSeekParameters(
+                            if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
+                        )
+                        player.seekTo(target)
+                    }
+                    delay(if (scrubbing) 36L else 18L)
+                } else {
+                    delay(16L)
+                }
+            }
         }
     }
 

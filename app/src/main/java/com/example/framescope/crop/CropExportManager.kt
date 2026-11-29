@@ -19,7 +19,11 @@ data class CropWorkspaceExportRequest(
     val outputHeight: Int,
     val trimStartMs: Long,
     val trimEndMs: Long,
-    val projectRecord: CropProjectRecord?
+    val projectRecord: CropProjectRecord?,
+    val mainSegments: List<TimelineSegment> = emptyList(),
+    val mainVolume: Float = 1f,
+    val pipOverlays: List<PipExportSpec> = emptyList(),
+    val timelinePositionMs: Long = 0L
 )
 
 data class CropShareExportRequest(

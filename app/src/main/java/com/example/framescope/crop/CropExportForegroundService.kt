@@ -168,6 +168,8 @@ class CropExportForegroundService : Service() {
                         media = media,
                         cropRect = request.cropRect,
                         formatOption = format,
+                        pipOverlays = request.pipOverlays,
+                        timelinePositionMs = request.timelinePositionMs,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -200,6 +202,9 @@ class CropExportForegroundService : Service() {
                         trimStartMs = request.trimStartMs,
                         trimEndMs = request.trimEndMs,
                         allowLosslessPassthrough = true,
+                        mainSegments = request.mainSegments,
+                        mainVolume = request.mainVolume,
+                        pipOverlays = request.pipOverlays,
                         onProgress = { progress, text ->
                             CropExportManager.updateJobProgress(jobId, progress, text)
                             maybeUpdateJobProgressNotification(jobKey = jobId)
@@ -214,7 +219,11 @@ class CropExportForegroundService : Service() {
                     val repo = CropProjectsRepository(applicationContext)
                     val projectId = initialJob.projectId
                     val exportedDuration = if (media.mediaType == CropMediaType.VIDEO) {
-                        (request.trimEndMs - request.trimStartMs).coerceAtLeast(0L)
+                        if (request.mainSegments.isNotEmpty()) {
+                            request.mainSegments.sumOf { it.durationMs }.coerceAtLeast(0L)
+                        } else {
+                            (request.trimEndMs - request.trimStartMs).coerceAtLeast(0L)
+                        }
                     } else {
                         0L
                     }

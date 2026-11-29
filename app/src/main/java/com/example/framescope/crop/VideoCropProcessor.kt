@@ -2,6 +2,9 @@ package com.example.framescope.crop
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -16,6 +19,8 @@ import android.opengl.EGLExt
 import android.opengl.EGLSurface
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.GLUtils
+import android.opengl.Matrix
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
@@ -23,7 +28,6 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.MediaStore
 import android.view.Surface
-import android.graphics.SurfaceTexture
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -37,6 +41,7 @@ import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantLock
@@ -99,6 +104,9 @@ object VideoCropProcessor {
         trimStartMs: Long = 0L,
         trimEndMs: Long = media.durationMs,
         allowLosslessPassthrough: Boolean = false,
+        mainSegments: List<TimelineSegment> = emptyList(),
+        mainVolume: Float = 1f,
+        pipOverlays: List<PipExportSpec> = emptyList(),
         onProgress: (Float, String) -> Unit
     ): CropExportState = withContext(Dispatchers.IO) {
         var outFile: File? = null
@@ -151,6 +159,31 @@ object VideoCropProcessor {
                 "Unable to locate a decodable video track."
             }
 
+            val fallbackEndMs = if (trimEndMs > trimStartMs) trimEndMs else media.durationMs
+            val effectiveSegments = if (mainSegments.isNotEmpty()) {
+                mainSegments
+            } else {
+                listOf(
+                    TimelineSegment(
+                        id = "seg_0",
+                        sourceStartMs = trimStartMs.coerceAtLeast(0L),
+                        sourceEndMs = fallbackEndMs.coerceAtLeast(trimStartMs + 1L)
+                    )
+                )
+            }
+            val segRangesUs = effectiveSegments.map { seg ->
+                val sUs = seg.sourceStartMs.coerceAtLeast(0L) * 1_000L
+                val eMs = if (seg.sourceEndMs > seg.sourceStartMs) seg.sourceEndMs else media.durationMs
+                val eUs = eMs.coerceAtLeast(seg.sourceStartMs + 1L) * 1_000L
+                sUs to eUs
+            }
+            val segOutputStartUs = LongArray(segRangesUs.size)
+            var accOutUs = 0L
+            for (i in segRangesUs.indices) {
+                segOutputStartUs[i] = accOutUs
+                accOutUs += (segRangesUs[i].second - segRangesUs[i].first).coerceAtLeast(1_000L)
+            }
+
             val targetContainer = VideoContainerFormat.MP4
             val isFullCrop = cropRect.left <= 0.002f &&
                 cropRect.top <= 0.002f &&
@@ -162,6 +195,9 @@ object VideoCropProcessor {
             if (allowLosslessPassthrough &&
                 isFullCrop &&
                 isFullStart &&
+                effectiveSegments.size <= 1 &&
+                mainVolume >= 0.99f &&
+                pipOverlays.isEmpty() &&
                 isVideoCompatibleWithContainer(sourceMime, targetContainer)
             ) {
                 val compatibleAudio = audioInputFormat?.takeIf {
@@ -192,11 +228,8 @@ object VideoCropProcessor {
                 outFile = null
             }
 
-            val trimStartUs = trimStartMs.coerceAtLeast(0L) * 1_000L
-            val effectiveEndMs = if (trimEndMs > trimStartMs) trimEndMs else media.durationMs
-            val trimEndUs = if (effectiveEndMs > 0L) effectiveEndMs * 1_000L else Long.MAX_VALUE
-            val durationUs = ((if (trimEndUs < Long.MAX_VALUE) trimEndUs else (media.durationMs * 1_000L)) - trimStartUs)
-                .coerceAtLeast(1L)
+            val initialStartUs = segRangesUs.first().first
+            val durationUs = accOutUs.coerceAtLeast(1L)
             val keyFrameIntervalSec = UNIFORM_KEY_FRAME_INTERVAL_SEC
 
             val expectedCropW = ((cropRect.widthFraction * media.displayWidth).roundToInt())
@@ -249,11 +282,15 @@ object VideoCropProcessor {
                 glContext?.notifyStop()
             }
 
-            val compatibleAudioFormat = audioInputFormat?.takeIf {
-                isAudioCompatibleWithContainer(
-                    it.getString(MediaFormat.KEY_MIME),
-                    targetContainer
-                )
+            val compatibleAudioFormat = if (mainVolume <= 0.01f) {
+                null
+            } else {
+                audioInputFormat?.takeIf {
+                    isAudioCompatibleWithContainer(
+                        it.getString(MediaFormat.KEY_MIME),
+                        targetContainer
+                    )
+                }
             }
 
             // Pre-open parallel audio extractor before starting codecs so muxer tracks & audio seek are ready
@@ -263,8 +300,8 @@ object VideoCropProcessor {
                 val opened = runCatching {
                     audioPfd = openExtractorDataSource(context, media.uri, extraExtractor)
                     extraExtractor.selectTrack(audioTrackIndex)
-                    if (trimStartUs > 0L) {
-                        extraExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    if (initialStartUs > 0L) {
+                        extraExtractor.seekTo(initialStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     }
                 }.isSuccess
                 if (opened) {
@@ -468,12 +505,14 @@ object VideoCropProcessor {
                 abs(activeEncoderSpec.height - expectedCropH) <= 1
 
             glContext = EglCropSurface(
+                appContext = context,
                 encoderSurface = encoderInputSurface,
                 cropRect = cropRect,
                 rotationDegrees = media.rotationDegrees,
                 outputWidth = activeEncoderSpec.width,
                 outputHeight = activeEncoderSpec.height,
-                useNearestFiltering = isExactUnscaledCrop
+                useNearestFiltering = isExactUnscaledCrop && pipOverlays.isEmpty(),
+                pipOverlays = pipOverlays
             )
             glContext.makeCurrent()
 
@@ -490,10 +529,10 @@ object VideoCropProcessor {
             }
             decoderSurface = Surface(surfaceTexture)
 
-            // Position videoExtractor at trimStart BEFORE starting async decoder callbacks
+            // Position videoExtractor at initial segment start BEFORE starting async decoder callbacks
             videoExtractor.selectTrack(videoTrackIndex)
-            if (trimStartUs > 0L) {
-                videoExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            if (initialStartUs > 0L) {
+                videoExtractor.seekTo(initialStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
             val inputMime = videoInputFormat.getString(MediaFormat.KEY_MIME)
@@ -511,14 +550,15 @@ object VideoCropProcessor {
             ).apply { start() }
             val decoderHandler = Handler(decoderCallbackThread.looper)
 
+            val activeSegIndex = AtomicInteger(0)
             val inputDone = AtomicBoolean(false)
-            var extractorExhausted = false
-            var pastTrimCount = 0
+            val extractorExhausted = AtomicBoolean(false)
+            val pastTrimCount = AtomicInteger(0)
             val decoderCallback = object : MediaCodec.Callback() {
                 override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
                     if (stopRequested.get() || inputDone.get()) return
                     try {
-                        if (extractorExhausted) {
+                        if (extractorExhausted.get()) {
                             codec.queueInputBuffer(
                                 index,
                                 0,
@@ -529,17 +569,20 @@ object VideoCropProcessor {
                             inputDone.set(true)
                             return
                         }
+                        val curSeg = activeSegIndex.get().coerceIn(0, segRangesUs.lastIndex)
+                        val curEndUs = segRangesUs[curSeg].second
                         val inBuf = codec.getInputBuffer(index) ?: return
                         val sampleSize = videoExtractor.readSampleData(inBuf, 0)
                         val samplePtsUs = videoExtractor.sampleTime.coerceAtLeast(0L)
-                        val pastTrimLimit = trimEndUs < Long.MAX_VALUE && samplePtsUs > trimEndUs + 150_000L
-                        if (pastTrimLimit) {
-                            pastTrimCount++
+                        val pastTrimLimit = curEndUs < Long.MAX_VALUE && samplePtsUs > curEndUs + 150_000L
+                        val trimMisses = if (pastTrimLimit) {
+                            pastTrimCount.incrementAndGet()
                         } else {
-                            pastTrimCount = 0
+                            pastTrimCount.set(0)
+                            0
                         }
 
-                        if (sampleSize < 0 || pastTrimCount >= 3) {
+                        if (sampleSize < 0 || trimMisses >= 3) {
                             codec.queueInputBuffer(
                                 index,
                                 0,
@@ -557,7 +600,7 @@ object VideoCropProcessor {
                                 0
                             )
                             if (!videoExtractor.advance()) {
-                                extractorExhausted = true
+                                extractorExhausted.set(true)
                             }
                         }
                     } catch (_: IllegalStateException) {
@@ -584,7 +627,9 @@ object VideoCropProcessor {
                         val ptsUs = info.presentationTimeUs
                         val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
-                        val withinRange = ptsUs in trimStartUs..trimEndUs
+                        val curSeg = activeSegIndex.get().coerceIn(0, segRangesUs.lastIndex)
+                        val (segStartUs, segEndUs) = segRangesUs[curSeg]
+                        val withinRange = ptsUs in segStartUs..segEndUs
                         val doRender = !isCodecConfig && info.size > 0 && withinRange
 
                         // Pre-trim / out-of-range non-EOS frames skip GL/EGL handoff immediately!
@@ -678,53 +723,61 @@ object VideoCropProcessor {
                         val audioInfo = MediaCodec.BufferInfo()
                         var lastAudioPtsUs = -1L
 
-                        while (!stopRequested.get()) {
-                            val sampleSize = audioExtractor.readSampleData(audioBuf, 0)
-                            if (sampleSize < 0) break
-                            val rawSampleTime = audioExtractor.sampleTime.coerceAtLeast(0L)
-                            if (rawSampleTime > trimEndUs) break
-                            if (rawSampleTime < trimStartUs) {
-                                if (!audioExtractor.advance()) break
-                                continue
-                            }
-                            val rebasedTime = (rawSampleTime - trimStartUs).coerceAtLeast(0L)
-
-                            if (!encoderFinished.get() && rebasedTime > lastVideoPtsUs.get() + 1_500_000L) {
-                                audioWaitingOnVideoPts.set(true)
-                                try {
-                                    pipelineLock.withLock {
-                                        while (!stopRequested.get() &&
-                                            !encoderFinished.get() &&
-                                            rebasedTime > lastVideoPtsUs.get() + 1_500_000L
-                                        ) {
-                                            videoPtsCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
-                                        }
-                                    }
-                                } finally {
-                                    audioWaitingOnVideoPts.set(false)
-                                }
-                            }
+                        for (segIdx in segRangesUs.indices) {
                             if (stopRequested.get()) break
-
-                            if (encoderFinished.get()) {
-                                val maxVideoPts = lastVideoPtsUs.get()
-                                if (maxVideoPts > 0L && rebasedTime > maxVideoPts + 100_000L) {
-                                    break
-                                }
+                            val (segStartUs, segEndUs) = segRangesUs[segIdx]
+                            val segOutStart = segOutputStartUs[segIdx]
+                            if (segIdx > 0 || segStartUs > 0L) {
+                                audioExtractor.seekTo(segStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                             }
-
-                            val pts = if (rebasedTime <= lastAudioPtsUs) lastAudioPtsUs + 1L else rebasedTime
-                            lastAudioPtsUs = pts
-
-                            audioInfo.set(0, sampleSize, pts, audioExtractor.sampleFlags)
-                            audioBuf.position(0)
-                            audioBuf.limit(sampleSize)
-                            synchronized(muxerLock) {
-                                if (muxerStarted && muxerAudioTrack >= 0) {
-                                    muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                            while (!stopRequested.get()) {
+                                val sampleSize = audioExtractor.readSampleData(audioBuf, 0)
+                                if (sampleSize < 0) break
+                                val rawSampleTime = audioExtractor.sampleTime.coerceAtLeast(0L)
+                                if (rawSampleTime > segEndUs) break
+                                if (rawSampleTime < segStartUs) {
+                                    if (!audioExtractor.advance()) break
+                                    continue
                                 }
+                                val rebasedTime = segOutStart + (rawSampleTime - segStartUs).coerceAtLeast(0L)
+
+                                if (!encoderFinished.get() && rebasedTime > lastVideoPtsUs.get() + 1_500_000L) {
+                                    audioWaitingOnVideoPts.set(true)
+                                    try {
+                                        pipelineLock.withLock {
+                                            while (!stopRequested.get() &&
+                                                !encoderFinished.get() &&
+                                                rebasedTime > lastVideoPtsUs.get() + 1_500_000L
+                                            ) {
+                                                videoPtsCondition.await(CONDITION_WAIT_MS, TimeUnit.MILLISECONDS)
+                                            }
+                                        }
+                                    } finally {
+                                        audioWaitingOnVideoPts.set(false)
+                                    }
+                                }
+                                if (stopRequested.get()) break
+
+                                if (encoderFinished.get()) {
+                                    val maxVideoPts = lastVideoPtsUs.get()
+                                    if (maxVideoPts > 0L && rebasedTime > maxVideoPts + 100_000L) {
+                                        break
+                                    }
+                                }
+
+                                val pts = if (rebasedTime <= lastAudioPtsUs) lastAudioPtsUs + 1L else rebasedTime
+                                lastAudioPtsUs = pts
+
+                                audioInfo.set(0, sampleSize, pts, audioExtractor.sampleFlags)
+                                audioBuf.position(0)
+                                audioBuf.limit(sampleSize)
+                                synchronized(muxerLock) {
+                                    if (muxerStarted && muxerAudioTrack >= 0) {
+                                        muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                                    }
+                                }
+                                if (!audioExtractor.advance()) break
                             }
-                            if (!audioExtractor.advance()) break
                         }
                     } catch (_: InterruptedException) {
                         // Normal cancellation cleanup
@@ -743,8 +796,9 @@ object VideoCropProcessor {
             }
 
             try {
-                // Stage 2: Event-driven EGL render loop consumes ready frames with zero polling
+                // Stage 2: Event-driven EGL render loop consumes ready frames across segments
                 var decoderDone = false
+                var renderSegIdx = 0
                 while (!decoderDone && !stopRequested.get()) {
                     if (!coroutineContext.isActive) {
                         stopRequested.set(true)
@@ -775,14 +829,28 @@ object VideoCropProcessor {
                             }
                             asyncError.get()?.let { throw it }
                         }
-                        glContext.drawCroppedFrame((slot.ptsUs - trimStartUs).coerceAtLeast(0L))
+                        val curSegStartUs = segRangesUs[renderSegIdx].first
+                        val outputPtsUs = segOutputStartUs[renderSegIdx] + (slot.ptsUs - curSegStartUs).coerceAtLeast(0L)
+                        glContext.drawCroppedFrame(outputPtsUs)
                     } else {
                         decoder.releaseOutputBuffer(slot.index, false)
                     }
 
                     if (slot.isEos) {
-                        decoderDone = true
-                        encoder.signalEndOfInputStream()
+                        if (renderSegIdx < segRangesUs.lastIndex) {
+                            renderSegIdx++
+                            decoder.flush()
+                            pipelineLock.withLock { decodedQueue.clear() }
+                            activeSegIndex.set(renderSegIdx)
+                            pastTrimCount.set(0)
+                            extractorExhausted.set(false)
+                            inputDone.set(false)
+                            videoExtractor.seekTo(segRangesUs[renderSegIdx].first, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                            decoder.start()
+                        } else {
+                            decoderDone = true
+                            encoder.signalEndOfInputStream()
+                        }
                     }
                 }
 
@@ -827,7 +895,6 @@ object VideoCropProcessor {
                 reportMonotonicProgress(0.94f, "Muxing audio track…")
                 videoExtractor.unselectTrack(videoTrackIndex)
                 videoExtractor.selectTrack(audioTrackIndex)
-                videoExtractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
                 val maxAudioSize = (compatibleAudioFormat?.let {
                     if (it.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -839,35 +906,41 @@ object VideoCropProcessor {
                 val audioInfo = MediaCodec.BufferInfo()
                 var lastAudioPtsUs = -1L
 
-                while (coroutineContext.isActive) {
-                    val sampleSize = videoExtractor.readSampleData(audioBuf, 0)
-                    if (sampleSize < 0) break
-                    val rawSampleTime = videoExtractor.sampleTime.coerceAtLeast(0L)
-                    if (rawSampleTime > trimEndUs) break
-                    if (rawSampleTime < trimStartUs) {
-                        if (!videoExtractor.advance()) break
-                        continue
-                    }
-                    val rebasedTime = (rawSampleTime - trimStartUs).coerceAtLeast(0L)
-                    val maxVideoPts = lastVideoPtsUs.get()
-                    if (maxVideoPts > 0L && rebasedTime > maxVideoPts + 100_000L) {
-                        break
-                    }
-                    val pts = if (rebasedTime <= lastAudioPtsUs) lastAudioPtsUs + 1L else rebasedTime
-                    lastAudioPtsUs = pts
+                for (segIdx in segRangesUs.indices) {
+                    if (!coroutineContext.isActive) break
+                    val (segStartUs, segEndUs) = segRangesUs[segIdx]
+                    val segOutStart = segOutputStartUs[segIdx]
+                    videoExtractor.seekTo(segStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    while (coroutineContext.isActive) {
+                        val sampleSize = videoExtractor.readSampleData(audioBuf, 0)
+                        if (sampleSize < 0) break
+                        val rawSampleTime = videoExtractor.sampleTime.coerceAtLeast(0L)
+                        if (rawSampleTime > segEndUs) break
+                        if (rawSampleTime < segStartUs) {
+                            if (!videoExtractor.advance()) break
+                            continue
+                        }
+                        val rebasedTime = segOutStart + (rawSampleTime - segStartUs).coerceAtLeast(0L)
+                        val maxVideoPts = lastVideoPtsUs.get()
+                        if (maxVideoPts > 0L && rebasedTime > maxVideoPts + 100_000L) {
+                            break
+                        }
+                        val pts = if (rebasedTime <= lastAudioPtsUs) lastAudioPtsUs + 1L else rebasedTime
+                        lastAudioPtsUs = pts
 
-                    audioInfo.set(
-                        0,
-                        sampleSize,
-                        pts,
-                        videoExtractor.sampleFlags
-                    )
-                    audioBuf.position(0)
-                    audioBuf.limit(sampleSize)
-                    synchronized(muxerLock) {
-                        muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                        audioInfo.set(
+                            0,
+                            sampleSize,
+                            pts,
+                            videoExtractor.sampleFlags
+                        )
+                        audioBuf.position(0)
+                        audioBuf.limit(sampleSize)
+                        synchronized(muxerLock) {
+                            muxer.writeSampleData(muxerAudioTrack, audioBuf, audioInfo)
+                        }
+                        if (!videoExtractor.advance()) break
                     }
-                    if (!videoExtractor.advance()) break
                 }
             }
 
@@ -1577,12 +1650,14 @@ object VideoCropProcessor {
     }
 
     private class EglCropSurface(
+        private val appContext: Context,
         encoderSurface: Surface,
         cropRect: NormalizedCropRect,
         rotationDegrees: Int,
         private val outputWidth: Int,
         private val outputHeight: Int,
-        private val useNearestFiltering: Boolean
+        private val useNearestFiltering: Boolean,
+        private val pipOverlays: List<PipExportSpec> = emptyList()
     ) {
         private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
         private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -1592,16 +1667,28 @@ object VideoCropProcessor {
         private var aPosHandle = 0
         private var aTexHandle = 0
         private var uStMatrixHandle = 0
+        private var uOpacityHandle = 0
         private var surfaceTexture: SurfaceTexture? = null
+
+        private var pip2dProgram = 0
+        private var p2dPosHandle = 0
+        private var p2dTexHandle = 0
+        private var p2dStMatrixHandle = 0
+        private var p2dOpacityHandle = 0
+        private val identityMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        private val pipRenderers = mutableListOf<PipGlRenderer>()
 
         private val frameSync = Object()
         private var pendingFrameCount = 0
 
         private val stMatrix = FloatArray(16)
-        private val lastUploadedStMatrix = FloatArray(16)
-        private var hasUploadedStMatrix = false
         private val vertexBuffer: FloatBuffer
         private val texBuffer: FloatBuffer
+
+        private interface PipGlRenderer {
+            fun drawIfActive(timelineMs: Long)
+            fun release()
+        }
 
         init {
             val positions = floatArrayOf(
@@ -1618,7 +1705,6 @@ object VideoCropProcessor {
                     position(0)
                 }
 
-            // Display-space corners matching triangle strip (-1,-1), (1,-1), (-1,1), (1,1)
             val displayCorners = arrayOf(
                 cropRect.left to cropRect.bottom,
                 cropRect.right to cropRect.bottom,
@@ -1687,6 +1773,14 @@ object VideoCropProcessor {
                 "eglMakeCurrent failed."
             }
             setupGlShader()
+            if (pipOverlays.isNotEmpty()) {
+                setupPip2dShader()
+                pipOverlays.forEach { spec ->
+                    runCatching { createPipRenderer(spec) }
+                        .getOrNull()
+                        ?.let { pipRenderers.add(it) }
+                }
+            }
         }
 
         fun createSurfaceTexture(handler: Handler): SurfaceTexture {
@@ -1738,15 +1832,316 @@ object VideoCropProcessor {
             val st = surfaceTexture ?: return
             st.getTransformMatrix(stMatrix)
 
-            if (!hasUploadedStMatrix || !stMatrix.contentEquals(lastUploadedStMatrix)) {
-                System.arraycopy(stMatrix, 0, lastUploadedStMatrix, 0, stMatrix.size)
-                hasUploadedStMatrix = true
-                GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
-            }
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUseProgram(program)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+            GLES20.glUniform1f(uOpacityHandle, 1f)
+            GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, stMatrix, 0)
+
+            vertexBuffer.position(0)
+            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+            GLES20.glEnableVertexAttribArray(aPosHandle)
+
+            texBuffer.position(0)
+            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, texBuffer)
+            GLES20.glEnableVertexAttribArray(aTexHandle)
+
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            if (pipRenderers.isNotEmpty()) {
+                val timelineMs = ptsUs / 1_000L
+                GLES20.glEnable(GLES20.GL_BLEND)
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+                pipRenderers.forEach { it.drawIfActive(timelineMs) }
+                GLES20.glDisable(GLES20.GL_BLEND)
+            }
 
             EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, ptsUs * 1_000L)
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        }
+
+        private fun buildPipQuadVertexBuffer(spec: PipExportSpec): FloatBuffer {
+            val outAspect = outputWidth.toFloat() / outputHeight.toFloat().coerceAtLeast(1f)
+            val pipCropAspect = ((spec.cropRect.widthFraction * spec.displayWidth) /
+                (spec.cropRect.heightFraction * spec.displayHeight).coerceAtLeast(1f))
+                .coerceIn(0.05f, 20f)
+            val wFrac = spec.boxWidthFraction.coerceIn(0.05f, 1.5f)
+            val hFrac = (wFrac * outAspect) / pipCropAspect
+            val leftNdc = (spec.boxCenterX - wFrac * 0.5f) * 2f - 1f
+            val rightNdc = (spec.boxCenterX + wFrac * 0.5f) * 2f - 1f
+            val topNdc = 1f - (spec.boxCenterY - hFrac * 0.5f) * 2f
+            val bottomNdc = 1f - (spec.boxCenterY + hFrac * 0.5f) * 2f
+            val verts = floatArrayOf(
+                leftNdc, bottomNdc,
+                rightNdc, bottomNdc,
+                leftNdc, topNdc,
+                rightNdc, topNdc
+            )
+            return ByteBuffer.allocateDirect(verts.size * 4)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
+                .apply {
+                    put(verts)
+                    position(0)
+                }
+        }
+
+        private fun createPipRenderer(spec: PipExportSpec): PipGlRenderer? {
+            val quadVerts = buildPipQuadVertexBuffer(spec)
+            if (spec.mediaType == CropMediaType.IMAGE) {
+                val src = ImageDecoder.createSource(appContext.contentResolver, spec.uri)
+                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = false
+                    val maxSide = maxOf(outputWidth, outputHeight, 512)
+                    val w = info.size.width
+                    val h = info.size.height
+                    val scale = (maxSide.toFloat() / maxOf(w, h).coerceAtLeast(1).toFloat()).coerceAtMost(1f)
+                    if (scale < 0.99f) {
+                        decoder.setTargetSize(
+                            (w * scale).roundToInt().coerceAtLeast(1),
+                            (h * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+                val textures = IntArray(1)
+                GLES20.glGenTextures(1, textures, 0)
+                val texId = textures[0]
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                bmp.recycle()
+
+                val uvs = floatArrayOf(
+                    spec.cropRect.left, spec.cropRect.bottom,
+                    spec.cropRect.right, spec.cropRect.bottom,
+                    spec.cropRect.left, spec.cropRect.top,
+                    spec.cropRect.right, spec.cropRect.top
+                )
+                val uvBuf = ByteBuffer.allocateDirect(uvs.size * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+                    .apply {
+                        put(uvs)
+                        position(0)
+                    }
+                val totalDurMs = spec.segments.sumOf { it.durationMs }.coerceAtLeast(1L)
+                return object : PipGlRenderer {
+                    override fun drawIfActive(timelineMs: Long) {
+                        val rel = timelineMs - spec.timelineStartMs
+                        if (rel < 0L || rel > totalDurMs) return
+                        GLES20.glUseProgram(pip2dProgram)
+                        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+                        GLES20.glUniform1f(p2dOpacityHandle, spec.opacity.coerceIn(0f, 1f))
+                        GLES20.glUniformMatrix4fv(p2dStMatrixHandle, 1, false, identityMatrix, 0)
+                        quadVerts.position(0)
+                        GLES20.glVertexAttribPointer(p2dPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVerts)
+                        GLES20.glEnableVertexAttribArray(p2dPosHandle)
+                        uvBuf.position(0)
+                        GLES20.glVertexAttribPointer(p2dTexHandle, 2, GLES20.GL_FLOAT, false, 0, uvBuf)
+                        GLES20.glEnableVertexAttribArray(p2dTexHandle)
+                        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                    }
+
+                    override fun release() {
+                        runCatching { GLES20.glDeleteTextures(1, intArrayOf(texId), 0) }
+                    }
+                }
+            } else {
+                return PipVideoGlRenderer(appContext, spec, quadVerts)
+            }
+        }
+
+        private inner class PipVideoGlRenderer(
+            context: Context,
+            private val spec: PipExportSpec,
+            private val quadVerts: FloatBuffer
+        ) : PipGlRenderer {
+            private val pipExtractor = MediaExtractor()
+            private var pipPfd: ParcelFileDescriptor? = null
+            private var pipDecoder: MediaCodec? = null
+            private var pipSurfaceTex: SurfaceTexture? = null
+            private var pipSurface: Surface? = null
+            private var pipTexId = 0
+            private val pipStMatrix = FloatArray(16)
+            private val pipUvBuf: FloatBuffer
+            private var pipRotation = 0
+            private val pipTotalDurMs = spec.segments.sumOf { it.durationMs }.coerceAtLeast(1L)
+            private var currentSegIdx = 0
+            private var lastDecodedPtsUs = Long.MIN_VALUE
+            private var hasFrame = false
+            private var decoderInputEos = false
+            private var decoderOutputEos = false
+            private val bufInfo = MediaCodec.BufferInfo()
+
+            init {
+                pipPfd = openExtractorDataSource(context, spec.uri, pipExtractor)
+                var vIdx = -1
+                var vFmt: MediaFormat? = null
+                for (i in 0 until pipExtractor.trackCount) {
+                    val f = pipExtractor.getTrackFormat(i)
+                    val m = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (m.startsWith("video/")) {
+                        vIdx = i
+                        vFmt = f
+                        pipRotation = if (f.containsKey(MediaFormat.KEY_ROTATION)) f.getInteger(MediaFormat.KEY_ROTATION) else 0
+                        break
+                    }
+                }
+                check(vIdx >= 0 && vFmt != null) { "Missing PIP video track." }
+                pipExtractor.selectTrack(vIdx)
+                val firstStartUs = (spec.segments.firstOrNull()?.sourceStartMs ?: 0L) * 1_000L
+                if (firstStartUs > 0L) {
+                    pipExtractor.seekTo(firstStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                }
+
+                val texs = IntArray(1)
+                GLES20.glGenTextures(1, texs, 0)
+                pipTexId = texs[0]
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, pipTexId)
+                GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR.toFloat())
+                GLES20.glTexParameterf(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR.toFloat())
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+
+                pipSurfaceTex = SurfaceTexture(pipTexId)
+                pipSurface = Surface(pipSurfaceTex)
+
+                val mime = vFmt.getString(MediaFormat.KEY_MIME)!!
+                val codec = MediaCodec.createDecoderByType(mime)
+                val decFmt = MediaFormat(vFmt).apply {
+                    if (containsKey(MediaFormat.KEY_ROTATION)) setInteger(MediaFormat.KEY_ROTATION, 0)
+                }
+                codec.configure(decFmt, pipSurface, null, 0)
+                codec.start()
+                pipDecoder = codec
+
+                val normRot = ((pipRotation % 360) + 360) % 360
+                val corners = arrayOf(
+                    spec.cropRect.left to spec.cropRect.bottom,
+                    spec.cropRect.right to spec.cropRect.bottom,
+                    spec.cropRect.left to spec.cropRect.top,
+                    spec.cropRect.right to spec.cropRect.top
+                )
+                val texCoords = FloatArray(8)
+                for (i in 0 until 4) {
+                    val (dx, dy) = corners[i]
+                    val (rx, ry) = when (normRot) {
+                        90 -> dy to (1f - dx)
+                        180 -> (1f - dx) to (1f - dy)
+                        270 -> (1f - dy) to dx
+                        else -> dx to dy
+                    }
+                    texCoords[i * 2] = rx.coerceIn(0f, 1f)
+                    texCoords[i * 2 + 1] = (1f - ry).coerceIn(0f, 1f)
+                }
+                pipUvBuf = ByteBuffer.allocateDirect(texCoords.size * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+                    .apply {
+                        put(texCoords)
+                        position(0)
+                    }
+            }
+
+            private fun resolveTargetSegmentAndSourceUs(relMs: Long): Pair<Int, Long> {
+                if (spec.segments.isEmpty()) return 0 to (relMs * 1_000L)
+                var acc = 0L
+                for (i in spec.segments.indices) {
+                    val seg = spec.segments[i]
+                    val dur = seg.durationMs
+                    if (relMs <= acc + dur || i == spec.segments.lastIndex) {
+                        val sMs = (seg.sourceStartMs + (relMs - acc)).coerceIn(seg.sourceStartMs, seg.sourceEndMs)
+                        return i to (sMs * 1_000L)
+                    }
+                    acc += dur
+                }
+                val last = spec.segments.last()
+                return spec.segments.lastIndex to (last.sourceEndMs * 1_000L)
+            }
+
+            override fun drawIfActive(timelineMs: Long) {
+                val relMs = timelineMs - spec.timelineStartMs
+                if (relMs < 0L || relMs > pipTotalDurMs) return
+                val codec = pipDecoder ?: return
+                val st = pipSurfaceTex ?: return
+
+                val (targetSeg, targetSourceUs) = resolveTargetSegmentAndSourceUs(relMs)
+                if (targetSeg != currentSegIdx) {
+                    currentSegIdx = targetSeg
+                    runCatching {
+                        codec.flush()
+                        pipExtractor.seekTo(targetSourceUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        decoderInputEos = false
+                        decoderOutputEos = false
+                        lastDecodedPtsUs = Long.MIN_VALUE
+                    }
+                }
+
+                var guard = 0
+                while (!decoderOutputEos && lastDecodedPtsUs < targetSourceUs - 16_000L && guard++ < 48) {
+                    if (!decoderInputEos) {
+                        val inIdx = codec.dequeueInputBuffer(2_000L)
+                        if (inIdx >= 0) {
+                            val inBuf = codec.getInputBuffer(inIdx)
+                            val sampleSize = if (inBuf != null) pipExtractor.readSampleData(inBuf, 0) else -1
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                decoderInputEos = true
+                            } else {
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, pipExtractor.sampleTime.coerceAtLeast(0L), 0)
+                                pipExtractor.advance()
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(bufInfo, 4_000L)
+                    if (outIdx >= 0) {
+                        if ((bufInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            decoderOutputEos = true
+                        }
+                        val pts = bufInfo.presentationTimeUs
+                        val render = bufInfo.size > 0 && pts >= targetSourceUs - 60_000L
+                        codec.releaseOutputBuffer(outIdx, render)
+                        if (render) {
+                            lastDecodedPtsUs = pts
+                            runCatching { st.updateTexImage() }
+                            hasFrame = true
+                        }
+                    }
+                }
+                if (!hasFrame) return
+
+                st.getTransformMatrix(pipStMatrix)
+                GLES20.glUseProgram(program)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, pipTexId)
+                GLES20.glUniform1f(uOpacityHandle, spec.opacity.coerceIn(0f, 1f))
+                GLES20.glUniformMatrix4fv(uStMatrixHandle, 1, false, pipStMatrix, 0)
+                quadVerts.position(0)
+                GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, quadVerts)
+                GLES20.glEnableVertexAttribArray(aPosHandle)
+                pipUvBuf.position(0)
+                GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, pipUvBuf)
+                GLES20.glEnableVertexAttribArray(aTexHandle)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            }
+
+            override fun release() {
+                runCatching { pipDecoder?.stop() }
+                runCatching { pipDecoder?.release() }
+                runCatching { pipSurface?.release() }
+                runCatching { pipSurfaceTex?.release() }
+                runCatching { pipExtractor.release() }
+                runCatching { pipPfd?.close() }
+                if (pipTexId != 0) {
+                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(pipTexId), 0) }
+                }
+            }
         }
 
         private fun setupGlShader() {
@@ -1771,8 +2166,10 @@ object VideoCropProcessor {
                 #endif
                 varying vec2 vTextureCoord;
                 uniform samplerExternalOES sTexture;
+                uniform float uOpacity;
                 void main() {
-                    gl_FragColor = texture2D(sTexture, vTextureCoord);
+                    vec4 c = texture2D(sTexture, vTextureCoord);
+                    gl_FragColor = vec4(c.rgb, c.a * uOpacity);
                 }
             """.trimIndent()
 
@@ -1794,8 +2191,8 @@ object VideoCropProcessor {
             aPosHandle = GLES20.glGetAttribLocation(program, "aPosition")
             aTexHandle = GLES20.glGetAttribLocation(program, "aTextureCoord")
             uStMatrixHandle = GLES20.glGetUniformLocation(program, "uSTMatrix")
+            uOpacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
 
-            // Restrict GPU rasterization & fragment shading strictly to exact cropped output surface bounds
             GLES20.glViewport(0, 0, outputWidth, outputHeight)
             GLES20.glEnable(GLES20.GL_SCISSOR_TEST)
             GLES20.glScissor(0, 0, outputWidth, outputHeight)
@@ -1806,14 +2203,43 @@ object VideoCropProcessor {
             GLES20.glDisable(GLES20.GL_CULL_FACE)
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        }
 
-            vertexBuffer.position(0)
-            GLES20.glVertexAttribPointer(aPosHandle, 2, GLES20.GL_FLOAT, false, 0, vertexBuffer)
-            GLES20.glEnableVertexAttribArray(aPosHandle)
+        private fun setupPip2dShader() {
+            val vertexSrc = """
+                precision highp float;
+                attribute vec4 aPosition;
+                attribute vec4 aTextureCoord;
+                uniform mat4 uSTMatrix;
+                varying vec2 vTextureCoord;
+                void main() {
+                    gl_Position = aPosition;
+                    vTextureCoord = (uSTMatrix * aTextureCoord).xy;
+                }
+            """.trimIndent()
+            val fragmentSrc = """
+                precision mediump float;
+                varying vec2 vTextureCoord;
+                uniform sampler2D sTexture;
+                uniform float uOpacity;
+                void main() {
+                    vec4 c = texture2D(sTexture, vTextureCoord);
+                    gl_FragColor = vec4(c.rgb, c.a * uOpacity);
+                }
+            """.trimIndent()
+            val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertexSrc)
+            val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragmentSrc)
+            pip2dProgram = GLES20.glCreateProgram()
+            GLES20.glAttachShader(pip2dProgram, vs)
+            GLES20.glAttachShader(pip2dProgram, fs)
+            GLES20.glLinkProgram(pip2dProgram)
+            GLES20.glDeleteShader(vs)
+            GLES20.glDeleteShader(fs)
 
-            texBuffer.position(0)
-            GLES20.glVertexAttribPointer(aTexHandle, 2, GLES20.GL_FLOAT, false, 0, texBuffer)
-            GLES20.glEnableVertexAttribArray(aTexHandle)
+            p2dPosHandle = GLES20.glGetAttribLocation(pip2dProgram, "aPosition")
+            p2dTexHandle = GLES20.glGetAttribLocation(pip2dProgram, "aTextureCoord")
+            p2dStMatrixHandle = GLES20.glGetUniformLocation(pip2dProgram, "uSTMatrix")
+            p2dOpacityHandle = GLES20.glGetUniformLocation(pip2dProgram, "uOpacity")
         }
 
         private fun compileShader(type: Int, src: String): Int {
@@ -1829,6 +2255,12 @@ object VideoCropProcessor {
         }
 
         fun release() {
+            pipRenderers.forEach { it.release() }
+            pipRenderers.clear()
+            if (pip2dProgram != 0) {
+                runCatching { GLES20.glDeleteProgram(pip2dProgram) }
+                pip2dProgram = 0
+            }
             if (program != 0) {
                 runCatching { GLES20.glDeleteProgram(program) }
                 program = 0

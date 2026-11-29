@@ -11,6 +11,7 @@ app/src/main/java/com/example/framescope/ui/ToolsScreen.kt
 app/src/main/java/com/example/framescope/ui/VideoPlayerScreen.kt
 app/src/main/java/com/example/framescope/ui/components/NeumorphicGlass.kt
 app/src/main/java/com/example/framescope/ui/components/OptionCards.kt
+app/src/main/java/com/example/framescope/ui/crop/CropTimelineBar.kt
 app/src/main/java/com/example/framescope/ui/crop/CropToolScreen.kt
 app/src/main/java/com/example/framescope/ui/crop/CropToolSections.kt
 app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
