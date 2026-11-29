@@ -10,7 +10,7 @@ da396a6a1aa67d6f9b333a560d3b84fe449775ed15811eff8dd62dc60683e3bb  app/src/main/j
 b101b0610e696846d3d40ff873ce85f886a7fc54dba6af2b40838dcabb7d7670  app/src/main/java/com/example/framescope/ui/crop/CropTimelineBar.kt
 57ab1779fb3226f03a0eab1954837a9af0eabe59f4489c3b128a09a7d18ee2f7  app/src/main/java/com/example/framescope/ui/crop/CropToolScreen.kt
 807c346bb9a96d9b95a4c7ad2697117cd948d6a03a6a9f861da9fc85e222de97  app/src/main/java/com/example/framescope/ui/crop/CropToolSections.kt
-6f9135a5be35c1efe04bf088fc895d3a553e6c40b16fc269aed0c7fdec4de570  app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
+7b6e693579cf73aced1edb8258389d6396c65af5c93d6b27ca6a851a875943b9  app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
 b51affb76404d23d8f62a92bc79aff5de7a9c5e47bb8f1391457895b8b402776  app/src/main/java/com/example/framescope/ui/crop/ProjectMediaViewer.kt
 d5c49b050efe5ac0ee3f2be3ecd24d62fe71663914efaf51f7f4e2ab8be501e8  app/src/main/java/com/example/framescope/ui/navigation/AppNavigation.kt
 f928a4424b91e7f3f29168e13af05c39a8cc68a888c3f8e9aabe51b3e52f00c9  app/src/main/java/com/example/framescope/ui/theme/Theme.kt
@@ -31,7 +31,7 @@ a67b10b2c1ced987ba646ca5c93c5afd2fc9e53e69363c60f1da0244e59747b5  app/src/main/r
 c14fbf03939aa05d26753f15ddee1be3c36ce5aeecb35591aad5c8c6d0a9f7bf  app/src/main/res/font/outfit.ttf
 3632e5fe3fbece3917f7347ba91fbb6fa06d120af55b387f1e2067c170f92faf  app/src/main/res/font/plus_jakarta_sans.ttf
 1bad06dc415d811eed279dd977e5da7be987ca838d3858d823f64af5a4b8e960  app/src/main/res/layout/notification_recording.xml
-74a95d5be5b0b113a636ec9f6c3707c4380446722839033dcdedb2edc3b1dac9  app/src/main/res/layout/notification_recording_compact.xml
+366f67a37d8059d78b8a7ba4548e0f2a653a01fa292691442cf554341b3cafae  app/src/main/res/layout/notification_recording_compact.xml
 1c832bf194d8eecd439a92bcced0df144c9f566b934b3d7865e983d8ee8dbdeb  app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
 1c832bf194d8eecd439a92bcced0df144c9f566b934b3d7865e983d8ee8dbdeb  app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
 21d25b6cac8bc743da9b5adbbdd4e2f173337df2a9ece82dca3da4cf99fd3be1  app/src/main/res/mipmap-hdpi/ic_launcher.png
@@ -45,7 +45,7 @@ dee5c22bcc241bef464fec6d6898619e66abfc78b1b25230e0a94343a0c25802  app/src/main/r
 27f13962e1ef87ab9e7da119474523f2704b828190ea8a48b3cdd94c677c0a0a  app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
 3308b0ee1f7fb0fefb3c3c21f2819c11b1bcc0ec0e5e5a94b97fb4d566ea4408  app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png
 f107f17964bae717d24d57d850144a9781677062bc34e40d96d2b5264184121f  app/src/main/res/values/colors.xml
-92503fbf7e501f0cd4b6d6f6da87b1536a4edae16baf3410ab185cafa7b9b5fa  app/src/main/res/values/strings.xml
+ca1141e13de2723f9a77134bddb8b9d35d4560982b65d4d2dd4aed86667c6787  app/src/main/res/values/strings.xml
 4f67bf8fdd046f54ef1be8ca12fdf501870cb96a2ac52238d0e58e580e3c179d  app/src/main/res/values/themes.xml
 89bdd8ead5484e7bbb5b4811b37830d60658b032ac7d42aa735a15495d82285b  app/src/main/res/values-night/colors.xml
 a8015339e65a91d1cf76136a06f381b108524862a207f3313860c1d0a464cbb6  app/src/main/res/values-night/themes.xml

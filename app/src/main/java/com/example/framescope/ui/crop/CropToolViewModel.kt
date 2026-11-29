@@ -1722,7 +1722,7 @@ class CropToolViewModel(
 
     fun updateTransform(newZoom: Float, newPan: Offset) {
         val safeZoom = if (newZoom.isFinite()) newZoom else 1f
-        val clampedZoom = safeZoom.coerceIn(1f, 20f)
+        val clampedZoom = safeZoom.coerceIn(0.2f, 20f)
         _uiState.update { state ->
             val (cx, cy) = clampObjectPan(newPan.x, newPan.y, state.cropRect, clampedZoom)
             state.copy(
@@ -2186,7 +2186,7 @@ class CropToolViewModel(
             current.selectedVideoFormat
         }
 
-        val restoredZoom = job.objectZoom.coerceIn(1f, 20f)
+        val restoredZoom = job.objectZoom.coerceIn(0.2f, 20f)
         val (restoredPanX, restoredPanY) = clampObjectPan(
             job.objectPanX,
             job.objectPanY,

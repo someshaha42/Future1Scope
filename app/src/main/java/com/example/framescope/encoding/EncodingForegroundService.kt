@@ -554,13 +554,17 @@ class EncodingForegroundService : Service() {
         val activeTextColor = 0xFFFFFFFF.toInt()
         val mutedTextColor = 0x80FFFFFF.toInt()
 
+        val toggleText = if (paused) getString(R.string.notification_action_continue) else getString(R.string.notification_action_pause)
+        val togglePending = if (paused) resumePending else pausePending
+        val toggleBg = if (paused) R.drawable.bg_notif_pill_resume else R.drawable.bg_notif_pill_pause
+
         val compactViews = RemoteViews(packageName, R.layout.notification_recording_compact).apply {
             setImageViewResource(R.id.notif_compact_dot, dotRes)
             setTextViewText(R.id.notif_compact_timer, elapsedFormatted)
-            setTextColor(R.id.notif_compact_pause, if (paused) mutedTextColor else activeTextColor)
-            setTextColor(R.id.notif_compact_resume, if (paused) activeTextColor else mutedTextColor)
-            setOnClickPendingIntent(R.id.notif_compact_pause, pausePending)
-            setOnClickPendingIntent(R.id.notif_compact_resume, resumePending)
+            setTextViewText(R.id.notif_compact_pause_resume, toggleText)
+            setInt(R.id.notif_compact_pause_resume, "setBackgroundResource", toggleBg)
+            setOnClickPendingIntent(R.id.notif_compact_pause_resume, togglePending)
+            setTextViewText(R.id.notif_compact_stop, getString(R.string.notification_action_save))
             setOnClickPendingIntent(R.id.notif_compact_stop, stopPending)
         }
 

@@ -108,7 +108,7 @@ fun clampObjectPan(
     cropRect: NormalizedCropRect,
     zoom: Float
 ): Pair<Float, Float> {
-    val z = zoom.coerceAtLeast(1f)
+    val z = zoom.coerceAtLeast(0.2f)
     val minPanX = (cropRect.right - 0.5f) - 0.5f * z
     val maxPanX = (cropRect.left - 0.5f) + 0.5f * z
     val minPanY = (cropRect.bottom - 0.5f) - 0.5f * z
@@ -124,7 +124,7 @@ fun computeEffectiveSourceCropRect(
     panX: Float,
     panY: Float
 ): NormalizedCropRect {
-    val z = zoom.coerceAtLeast(1f)
+    val z = zoom.coerceAtLeast(0.2f)
     if (z <= 1.001f && kotlin.math.abs(panX) <= 0.0001f && kotlin.math.abs(panY) <= 0.0001f) {
         return cropRect
     }

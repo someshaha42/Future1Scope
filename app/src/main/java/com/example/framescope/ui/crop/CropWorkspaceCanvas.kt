@@ -349,10 +349,10 @@ fun CropWorkspaceCanvas(
                                         val zoomDelta = event.calculateZoom()
                                         val panDelta = event.calculatePan()
                                         val centroid = event.calculateCentroid(useCurrent = true)
-                                        val curZoom = latestZoom.coerceAtLeast(1f)
+                                        val curZoom = latestZoom.coerceAtLeast(0.2f)
                                         val curPan = latestPan
                                         val safeDelta = if (zoomDelta.isFinite() && zoomDelta > 0.01f) zoomDelta else 1f
-                                        val nextZoom = (curZoom * safeDelta).coerceIn(1f, 20f)
+                                        val nextZoom = (curZoom * safeDelta).coerceIn(0.2f, 20f)
                                         val ratioScale = nextZoom / curZoom
 
                                         val hasCentroid = centroid.x.isFinite() && centroid.y.isFinite()
@@ -369,7 +369,7 @@ fun CropWorkspaceCanvas(
                                         val screenDelta = primary.positionChange()
                                         if (screenDelta != Offset.Zero) {
                                             primary.consume()
-                                            val curZoom = latestZoom.coerceAtLeast(1f)
+                                            val curZoom = latestZoom.coerceAtLeast(0.2f)
                                             val curPan = latestPan
                                             val rawPanX = curPan.x + screenDelta.x / mW
                                             val rawPanY = curPan.y + screenDelta.y / mH
@@ -489,7 +489,7 @@ fun CropWorkspaceCanvas(
                                     val displayW = (latestPreviewBaseW * latestPreviewZoom).coerceAtLeast(1f)
                                     val displayH = (latestPreviewBaseH * latestPreviewZoom).coerceAtLeast(1f)
                                     val cur = latestCrop
-                                    val curZoom = latestZoom.coerceAtLeast(1f)
+                                    val curZoom = latestZoom.coerceAtLeast(0.2f)
 
                                     if (pressedChanges.size >= 2) {
                                         val zoomDelta = event.calculateZoom()
