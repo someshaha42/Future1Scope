@@ -1287,7 +1287,7 @@ class CropToolViewModel(
     fun setTimelineZoom(dpPerSec: Float) {
         if (!dpPerSec.isFinite()) return
         _uiState.update {
-            it.copy(timelineZoomDpPerSec = dpPerSec.coerceIn(2f, 240f))
+            it.copy(timelineZoomDpPerSec = dpPerSec.coerceIn(0.25f, 240f))
         }
     }
 

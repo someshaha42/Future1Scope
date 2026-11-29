@@ -1074,56 +1074,60 @@ private fun CropVideoTexturePreview(
     }
 
     // Coalesced, non-cancelling live-scrubbing seek loop:
-    // Uses fast tolerance during drag + yields so TextureView renders frames continuously in real time,
-    // then snaps with SeekParameters.EXACT as soon as finger lifts.
+    // Uses CLOSEST_SYNC during drag so frames update smoothly without decoder stalls,
+    // refines to EXACT if held still for 140ms, and snaps to EXACT on finger release.
     LaunchedEffect(exoPlayer) {
         val player = exoPlayer ?: return@LaunchedEffect
         var lastDispatchedMs = Long.MIN_VALUE
+        var lastDispatchUptime = 0L
         var wasScrubbing = false
+        var exactSettled = true
         while (isActive) {
             val scrubbing = latestIsScrubbing
             val req = latestSeekRequestMs
             if (scrubbing != wasScrubbing) {
                 wasScrubbing = scrubbing
-                runCatching {
-                    player.setSeekParameters(
-                        if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
-                    )
-                }
                 if (!scrubbing) {
                     val exactTarget = req ?: lastKnownPositionMs
                     runCatching {
+                        player.setSeekParameters(SeekParameters.EXACT)
                         player.seekTo(exactTarget.coerceAtLeast(0L))
                         lastKnownPositionMs = exactTarget.coerceAtLeast(0L)
                     }
                     lastDispatchedMs = exactTarget
+                    exactSettled = true
                     if (req != null) latestOnSeekHandled()
                     delay(16L)
                     continue
+                } else {
+                    runCatching {
+                        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    }
                 }
             }
 
             if (req != null && req != lastDispatchedMs) {
                 lastDispatchedMs = req
+                lastDispatchUptime = SystemClock.uptimeMillis()
+                exactSettled = false
                 runCatching {
                     player.setSeekParameters(
-                        if (scrubbing) SeekParameters(150_000L, 150_000L) else SeekParameters.EXACT
+                        if (scrubbing) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
                     )
                     player.seekTo(req.coerceAtLeast(0L))
                     lastKnownPositionMs = req.coerceAtLeast(0L)
                 }
                 latestOnSeekHandled()
-                if (scrubbing) {
-                    val startWait = SystemClock.uptimeMillis()
-                    delay(28L)
-                    while (isActive &&
-                        latestIsScrubbing &&
-                        player.playbackState == Player.STATE_BUFFERING &&
-                        SystemClock.uptimeMillis() - startWait < 60L
-                    ) {
-                        delay(12L)
-                    }
+                delay(if (scrubbing) 16L else 12L)
+            } else if (scrubbing && !exactSettled &&
+                SystemClock.uptimeMillis() - lastDispatchUptime >= 140L
+            ) {
+                exactSettled = true
+                runCatching {
+                    player.setSeekParameters(SeekParameters.EXACT)
+                    player.seekTo(lastKnownPositionMs.coerceAtLeast(0L))
                 }
+                delay(16L)
             } else {
                 delay(12L)
             }

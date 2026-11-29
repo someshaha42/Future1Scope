@@ -1,10 +1,9 @@
 package com.example.framescope.ui.crop
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -33,7 +32,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -66,7 +68,6 @@ import androidx.compose.ui.unit.sp
 import com.example.framescope.crop.TimelineSegment
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.theme.FrameScopeColors
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -130,7 +131,7 @@ internal fun CropTimelineBar(
             currentEndMs = safeEnd,
             onDismiss = { editingBound = null },
             onConfirmMs = { enteredMs ->
-                val minSpan = minOf(500L, safeSourceDur)
+                val minSpan = minOf(100L, safeSourceDur)
                 if (bound == TrimTimeBound.START) {
                     val nextStart = enteredMs.coerceIn(0L, (safeEnd - minSpan).coerceAtLeast(0L))
                     onTrimRangeChanged(nextStart, safeEnd)
@@ -154,27 +155,68 @@ internal fun CropTimelineBar(
     val density = LocalDensity.current
     val minZoomDpPerSec = remember(safeSourceDur) {
         val durSec = (safeSourceDur / 1_000f).coerceAtLeast(1f)
-        (260f / durSec).coerceIn(2f, 14f)
+        (240f / durSec).coerceIn(0.25f, 14f)
     }
     val maxZoomDpPerSec = 240f
     val clampedZoomDp = timelineZoomDpPerSec.coerceIn(minZoomDpPerSec, maxZoomDpPerSec)
-    val pxPerSec = with(density) { clampedZoomDp.dp.toPx() }.coerceAtLeast(4f)
-    val pxPerMs = (pxPerSec / 1_000f).coerceAtLeast(0.002f)
 
-    val handleHitPx = with(density) { 24.dp.toPx() }
+    // Local gesture-phase states: updated at full touch rate so Canvas & timestamps move with zero lag
+    val isGestureActiveState = remember { mutableStateOf(false) }
+    val localPosMsState = remember { mutableLongStateOf(safePos) }
+    val localZoomDpState = remember { mutableFloatStateOf(clampedZoomDp) }
+    val localTrimSegIdState = remember { mutableStateOf<String?>(null) }
+    val localTrimStartMsState = remember { mutableLongStateOf(0L) }
+    val localTrimEndMsState = remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(safePos) {
+        if (!isGestureActiveState.value) {
+            localPosMsState.longValue = safePos
+        }
+    }
+    LaunchedEffect(clampedZoomDp) {
+        if (!isGestureActiveState.value) {
+            localZoomDpState.floatValue = clampedZoomDp
+        }
+    }
+
+    val activeTrimId = localTrimSegIdState.value
+    val displaySegments = if (activeTrimId != null) {
+        mainSegments.map { seg ->
+            if (seg.id == activeTrimId) {
+                seg.copy(
+                    sourceStartMs = localTrimStartMsState.longValue,
+                    sourceEndMs = localTrimEndMsState.longValue
+                )
+            } else {
+                seg
+            }
+        }
+    } else {
+        mainSegments
+    }
+    val displayTotalDur = if (displaySegments.isNotEmpty()) {
+        displaySegments.sumOf { it.durationMs }.coerceAtLeast(1L)
+    } else {
+        safeTotalDur
+    }
+    val displayStart = displaySegments.firstOrNull()?.sourceStartMs ?: safeStart
+    val displayEnd = displaySegments.lastOrNull()?.sourceEndMs ?: safeEnd
+    val displayPos = if (isGestureActiveState.value) {
+        localPosMsState.longValue.coerceIn(0L, displayTotalDur)
+    } else {
+        safePos
+    }
+
+    val handleHitPx = with(density) { 26.dp.toPx() }
     val seamHitPx = with(density) { 16.dp.toPx() }
     val tapSlopPx = with(density) { 8.dp.toPx() }
 
     val latestPos by rememberUpdatedState(safePos)
     val latestTotalDur by rememberUpdatedState(safeTotalDur)
     val latestSourceDur by rememberUpdatedState(safeSourceDur)
-    val latestPxPerMs by rememberUpdatedState(pxPerMs)
-    val latestZoomDp by rememberUpdatedState(clampedZoomDp)
     val latestMinZoomDp by rememberUpdatedState(minZoomDpPerSec)
     val latestSegments by rememberUpdatedState(mainSegments)
     val latestSelectedSegId by rememberUpdatedState(selectedSegmentId)
-
-    val zoomMultiplier = (clampedZoomDp / 38f).coerceIn(0.05f, 6.5f)
 
     NeumorphicGlassCard(
         modifier = Modifier.testTag("crop_video_timeline_card"),
@@ -187,7 +229,7 @@ internal fun CropTimelineBar(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top Row: Start pill | Playhead / Total + Zoom badge | End pill
+            // Top Row: Start pill | Normal Duration Display | End pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -208,7 +250,7 @@ internal fun CropTimelineBar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Start ${formatTimelineMs(safeStart)}",
+                            text = "Start ${formatTimelineMs(displayStart)}",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = FontFamily.Default,
                                 fontFeatureSettings = "tnum",
@@ -226,44 +268,16 @@ internal fun CropTimelineBar(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "${formatTimelineMs(safePos)} / ${formatTimelineMs(safeTotalDur)}",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Default,
-                            fontFeatureSettings = "tnum",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = FrameScopeColors.SelectionBlue
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = FrameScopeColors.SelectionBlueTint,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                val nextDp = if (clampedZoomDp < 60f) 76f else 38f
-                                onTimelineZoomChanged(nextDp.coerceIn(minZoomDpPerSec, maxZoomDpPerSec))
-                            }
-                            .testTag("timeline_zoom_badge")
-                    ) {
-                        Text(
-                            text = String.format(Locale.US, "%.1fx", zoomMultiplier),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Default,
-                                fontFeatureSettings = "tnum",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = FrameScopeColors.SelectionBlue,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = "${formatTimelineMs(displayPos)} / ${formatTimelineMs(displayTotalDur)}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = FontFamily.Default,
+                        fontFeatureSettings = "tnum",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = FrameScopeColors.SelectionBlue
+                )
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -280,7 +294,7 @@ internal fun CropTimelineBar(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "End ${formatTimelineMs(safeEnd)}",
+                            text = "End ${formatTimelineMs(displayEnd)}",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = FontFamily.Default,
                                 fontFeatureSettings = "tnum",
@@ -299,21 +313,18 @@ internal fun CropTimelineBar(
                 }
             }
 
-            // Viewport-culled Canvas Filmstrip Timeline:
-            // Fixed Center Playhead Needle + 2-Finger Pinch Zoom (zero Constraints overflow) +
-            // Draggable Left/Right Segment Trim Handles + Split Seams + Live Scrubbing
+            // Clean Transparent Filmstrip Timeline (fixed height, no black background box, no ruler/graph):
+            // 2-Finger Horizontal Width Pinch-Zoom + Draggable Left/Right Trim Handles + Live Scrubbing
             val selectionBlue = FrameScopeColors.SelectionBlue
-            val rulerTickColor = Color.White.copy(alpha = 0.28f)
+            val placeholderTrackColor = FrameScopeColors.InsetTrack.copy(alpha = 0.45f)
             val gapWidthPx = with(density) { 8.dp.toPx() }
             val handleWidthPx = with(density) { 11.dp.toPx() }
 
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF0A0E16))
-                    .border(1.dp, FrameScopeColors.BorderSubtle, RoundedCornerShape(12.dp))
+                    .height(58.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .clipToBounds()
                     .testTag("crop_video_timeline")
                     .pointerInput(Unit) {
@@ -323,13 +334,16 @@ internal fun CropTimelineBar(
 
                             val viewportW = size.width.toFloat().coerceAtLeast(1f)
                             val centerX = viewportW * 0.5f
-                            val curPxPerMs = latestPxPerMs
-                            val curPos = latestPos
-                            val playheadOffsetPx = centerX - curPos * curPxPerMs
+                            val startZoomDp = localZoomDpState.floatValue
+                                .coerceIn(latestMinZoomDp, maxZoomDpPerSec)
+                            val startPxPerSec = with(density) { startZoomDp.dp.toPx() }.coerceAtLeast(1f)
+                            val startPxPerMs = (startPxPerSec / 1_000f).coerceAtLeast(0.0005f)
+                            val initialPos = latestPos
+                            val initialTotalDur = latestTotalDur
+                            val playheadOffsetPx = centerX - initialPos * startPxPerMs
                             val segs = latestSegments
                             val selSegId = latestSelectedSegId ?: segs.firstOrNull()?.id
 
-                            // Compute segment screen intervals for hit-testing handles & taps
                             data class SegLayout(
                                 val index: Int,
                                 val seg: TimelineSegment,
@@ -341,11 +355,11 @@ internal fun CropTimelineBar(
                             val layouts = buildList {
                                 var accMs = 0L
                                 segs.forEachIndexed { idx, s ->
-                                    val lPx = playheadOffsetPx + accMs * curPxPerMs +
+                                    val lPx = playheadOffsetPx + accMs * startPxPerMs +
                                         (if (idx > 0) gapWidthPx * 0.5f else 0f)
-                                    val rPx = playheadOffsetPx + (accMs + s.durationMs) * curPxPerMs -
+                                    val rPx = playheadOffsetPx + (accMs + s.durationMs) * startPxPerMs -
                                         (if (idx < segs.lastIndex) gapWidthPx * 0.5f else 0f)
-                                    add(SegLayout(idx, s, accMs, lPx, rPx))
+                                    add(SegLayout(idx, s, accMs, lPx, maxOf(rPx, lPx + 6f)))
                                     accMs += s.durationMs
                                 }
                             }
@@ -365,14 +379,28 @@ internal fun CropTimelineBar(
                                 }
                             }
 
+                            val trimIdx = selLayout?.index ?: -1
                             val trimTargetSeg = selLayout?.seg
+                            val trimSegTimelineStart = selLayout?.timelineStartMs ?: 0L
                             val trimInitialStart = trimTargetSeg?.sourceStartMs ?: 0L
                             val trimInitialEnd = trimTargetSeg?.sourceEndMs ?: latestSourceDur
+                            val trimMinAllowedStart = if (trimIdx > 0) segs[trimIdx - 1].sourceEndMs else 0L
+                            val trimMaxAllowedEnd = if (trimIdx in 0 until segs.lastIndex) {
+                                segs[trimIdx + 1].sourceStartMs
+                            } else {
+                                latestSourceDur
+                            }
                             var trimAccDx = 0f
 
+                            isGestureActiveState.value = true
+                            localPosMsState.longValue = initialPos
+                            localZoomDpState.floatValue = startZoomDp
+
                             var totalMove = 0f
-                            var dragPosMs = curPos.toDouble()
+                            var dragPosMs = initialPos.toDouble()
                             var scrubbingStarted = false
+                            var lastVmEmitUptime = 0L
+                            var lastScrubEmitPos = initialPos
 
                             try {
                                 while (true) {
@@ -381,18 +409,42 @@ internal fun CropTimelineBar(
                                     if (pressed.isEmpty()) break
 
                                     if (pressed.size >= 2) {
-                                        // Any time 2 fingers are down, smoothly pinch-zoom timeline (never crashes!)
-                                        if (touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE ||
-                                            touchMode == TimelineTouchMode.TRIM_RIGHT_HANDLE
+                                        if ((touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE ||
+                                                touchMode == TimelineTouchMode.TRIM_RIGHT_HANDLE) &&
+                                            localTrimSegIdState.value != null
                                         ) {
+                                            trimTargetSeg?.let { seg ->
+                                                val pSrc = if (touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE) {
+                                                    localTrimStartMsState.longValue
+                                                } else {
+                                                    localTrimEndMsState.longValue
+                                                }
+                                                onUpdateSegmentBounds(
+                                                    seg.id,
+                                                    localTrimStartMsState.longValue,
+                                                    localTrimEndMsState.longValue,
+                                                    pSrc
+                                                )
+                                            }
                                             onEndSegmentTrim()
+                                            localTrimSegIdState.value = null
+                                        } else if (scrubbingStarted) {
+                                            scrubbingStarted = false
+                                            onScrubTo(localPosMsState.longValue)
+                                            onScrubEnd()
                                         }
                                         touchMode = TimelineTouchMode.PINCH_ZOOM
+
                                         val zoomDelta = event.calculateZoom()
-                                        if (zoomDelta.isFinite() && zoomDelta > 0.25f && zoomDelta < 4f && abs(zoomDelta - 1f) > 0.002f) {
-                                            val nextDp = (latestZoomDp * zoomDelta)
+                                        if (zoomDelta.isFinite() && zoomDelta > 0.2f && zoomDelta < 5f && zoomDelta != 1f) {
+                                            val nextDp = (localZoomDpState.floatValue * zoomDelta)
                                                 .coerceIn(latestMinZoomDp, maxZoomDpPerSec)
-                                            onTimelineZoomChanged(nextDp)
+                                            localZoomDpState.floatValue = nextDp
+                                            val now = SystemClock.uptimeMillis()
+                                            if (now - lastVmEmitUptime >= 32L) {
+                                                lastVmEmitUptime = now
+                                                onTimelineZoomChanged(nextDp)
+                                            }
                                         }
                                         pressed.forEach { it.consume() }
                                         continue
@@ -407,19 +459,45 @@ internal fun CropTimelineBar(
                                     val delta = primary.positionChange()
                                     totalMove += abs(delta.x) + abs(delta.y)
 
+                                    val activePxPerSec = with(density) {
+                                        localZoomDpState.floatValue.dp.toPx()
+                                    }.coerceAtLeast(1f)
+                                    val activePxPerMs = (activePxPerSec / 1_000f).coerceAtLeast(0.0005f)
+                                    val now = SystemClock.uptimeMillis()
+
                                     when (touchMode) {
                                         TimelineTouchMode.TRIM_LEFT_HANDLE -> {
                                             if (abs(delta.x) > 0.05f && trimTargetSeg != null) {
                                                 primary.consume()
                                                 trimAccDx += delta.x
-                                                val deltaMs = (trimAccDx / curPxPerMs).roundToLong()
-                                                val nextStart = trimInitialStart + deltaMs
-                                                onUpdateSegmentBounds(
-                                                    trimTargetSeg.id,
-                                                    nextStart,
-                                                    trimInitialEnd,
-                                                    nextStart
+                                                val deltaMs = (trimAccDx / activePxPerMs).roundToLong()
+                                                val minSpan = minOf(100L, (trimMaxAllowedEnd - trimMinAllowedStart).coerceAtLeast(1L))
+                                                val nextStart = (trimInitialStart + deltaMs).coerceIn(
+                                                    trimMinAllowedStart,
+                                                    (trimInitialEnd - minSpan).coerceAtLeast(trimMinAllowedStart)
                                                 )
+                                                val startDelta = nextStart - trimInitialStart
+                                                val newTotal = (initialTotalDur - startDelta).coerceAtLeast(1L)
+                                                val nextPlayhead = if (startDelta != 0L && initialPos >= trimSegTimelineStart) {
+                                                    (initialPos - startDelta).coerceIn(trimSegTimelineStart, newTotal)
+                                                } else {
+                                                    initialPos.coerceIn(0L, newTotal)
+                                                }
+
+                                                localTrimSegIdState.value = trimTargetSeg.id
+                                                localTrimStartMsState.longValue = nextStart
+                                                localTrimEndMsState.longValue = trimInitialEnd
+                                                localPosMsState.longValue = nextPlayhead
+
+                                                if (now - lastVmEmitUptime >= 24L) {
+                                                    lastVmEmitUptime = now
+                                                    onUpdateSegmentBounds(
+                                                        trimTargetSeg.id,
+                                                        nextStart,
+                                                        trimInitialEnd,
+                                                        nextStart
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -427,29 +505,49 @@ internal fun CropTimelineBar(
                                             if (abs(delta.x) > 0.05f && trimTargetSeg != null) {
                                                 primary.consume()
                                                 trimAccDx += delta.x
-                                                val deltaMs = (trimAccDx / curPxPerMs).roundToLong()
-                                                val nextEnd = trimInitialEnd + deltaMs
-                                                onUpdateSegmentBounds(
-                                                    trimTargetSeg.id,
-                                                    trimInitialStart,
-                                                    nextEnd,
-                                                    nextEnd
+                                                val deltaMs = (trimAccDx / activePxPerMs).roundToLong()
+                                                val minSpan = minOf(100L, (trimMaxAllowedEnd - trimMinAllowedStart).coerceAtLeast(1L))
+                                                val nextEnd = (trimInitialEnd + deltaMs).coerceIn(
+                                                    (trimInitialStart + minSpan).coerceAtMost(trimMaxAllowedEnd),
+                                                    trimMaxAllowedEnd
                                                 )
+                                                val newTotal = (initialTotalDur + (nextEnd - trimInitialEnd)).coerceAtLeast(1L)
+
+                                                localTrimSegIdState.value = trimTargetSeg.id
+                                                localTrimStartMsState.longValue = trimInitialStart
+                                                localTrimEndMsState.longValue = nextEnd
+                                                localPosMsState.longValue = initialPos.coerceIn(0L, newTotal)
+
+                                                if (now - lastVmEmitUptime >= 24L) {
+                                                    lastVmEmitUptime = now
+                                                    onUpdateSegmentBounds(
+                                                        trimTargetSeg.id,
+                                                        trimInitialStart,
+                                                        nextEnd,
+                                                        nextEnd
+                                                    )
+                                                }
                                             }
                                         }
 
                                         TimelineTouchMode.SCRUB_OR_TAP -> {
-                                            if (abs(delta.x) > 0.15f) {
-                                                if (!scrubbingStarted && totalMove > tapSlopPx * 0.5f) {
+                                            if (abs(delta.x) > 0.1f) {
+                                                if (!scrubbingStarted && totalMove > tapSlopPx * 0.45f) {
                                                     scrubbingStarted = true
                                                     onScrubStart()
                                                 }
                                                 if (scrubbingStarted) {
                                                     primary.consume()
-                                                    val deltaMs = -(delta.x / latestPxPerMs)
+                                                    val deltaMs = -(delta.x / activePxPerMs)
                                                     dragPosMs = (dragPosMs + deltaMs)
-                                                        .coerceIn(0.0, latestTotalDur.toDouble())
-                                                    onScrubTo(dragPosMs.roundToLong())
+                                                        .coerceIn(0.0, initialTotalDur.toDouble())
+                                                    val nextPos = dragPosMs.roundToLong()
+                                                    localPosMsState.longValue = nextPos
+                                                    if (now - lastVmEmitUptime >= 24L && nextPos != lastScrubEmitPos) {
+                                                        lastVmEmitUptime = now
+                                                        lastScrubEmitPos = nextPos
+                                                        onScrubTo(nextPos)
+                                                    }
                                                 }
                                             }
                                         }
@@ -458,13 +556,12 @@ internal fun CropTimelineBar(
                                     }
                                 }
 
-                                // Handle clean tap (select segment or open split seam menu)
+                                // Clean tap: select segment or open split seam action menu
                                 if (touchMode == TimelineTouchMode.SCRUB_OR_TAP &&
                                     !scrubbingStarted &&
                                     totalMove <= tapSlopPx
                                 ) {
                                     val tapX = down.position.x
-                                    // First check split seams between adjacent segments
                                     var tappedGap: SplitGapSelection? = null
                                     for (i in 0 until layouts.lastIndex) {
                                         val seamCenter = (layouts[i].rightPx + layouts[i + 1].leftPx) * 0.5f
@@ -487,13 +584,42 @@ internal fun CropTimelineBar(
                                     }
                                 }
                             } finally {
-                                if (touchMode == TimelineTouchMode.TRIM_LEFT_HANDLE ||
-                                    touchMode == TimelineTouchMode.TRIM_RIGHT_HANDLE
-                                ) {
-                                    onEndSegmentTrim()
-                                } else if (scrubbingStarted) {
-                                    onScrubEnd()
+                                when (touchMode) {
+                                    TimelineTouchMode.TRIM_LEFT_HANDLE -> {
+                                        if (trimTargetSeg != null && localTrimSegIdState.value != null) {
+                                            onUpdateSegmentBounds(
+                                                trimTargetSeg.id,
+                                                localTrimStartMsState.longValue,
+                                                localTrimEndMsState.longValue,
+                                                localTrimStartMsState.longValue
+                                            )
+                                        }
+                                        localTrimSegIdState.value = null
+                                        onEndSegmentTrim()
+                                    }
+                                    TimelineTouchMode.TRIM_RIGHT_HANDLE -> {
+                                        if (trimTargetSeg != null && localTrimSegIdState.value != null) {
+                                            onUpdateSegmentBounds(
+                                                trimTargetSeg.id,
+                                                localTrimStartMsState.longValue,
+                                                localTrimEndMsState.longValue,
+                                                localTrimEndMsState.longValue
+                                            )
+                                        }
+                                        localTrimSegIdState.value = null
+                                        onEndSegmentTrim()
+                                    }
+                                    TimelineTouchMode.PINCH_ZOOM -> {
+                                        onTimelineZoomChanged(localZoomDpState.floatValue)
+                                    }
+                                    TimelineTouchMode.SCRUB_OR_TAP -> {
+                                        if (scrubbingStarted) {
+                                            onScrubTo(localPosMsState.longValue)
+                                            onScrubEnd()
+                                        }
+                                    }
                                 }
+                                isGestureActiveState.value = false
                             }
                         }
                     }
@@ -501,52 +627,35 @@ internal fun CropTimelineBar(
                 val viewportWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Reading local states directly inside Canvas draw lambda avoids recomposing parent screens during drag/zoom
+                    val activeZoomDp = localZoomDpState.floatValue.coerceIn(minZoomDpPerSec, maxZoomDpPerSec)
+                    val activePxPerSec = activeZoomDp.dp.toPx().coerceAtLeast(1f)
+                    val activePxPerMs = (activePxPerSec / 1_000f).coerceAtLeast(0.0005f)
+                    val activePos = if (isGestureActiveState.value) {
+                        localPosMsState.longValue.coerceIn(0L, displayTotalDur)
+                    } else {
+                        safePos
+                    }
+
                     val centerX = size.width * 0.5f
-                    val playheadOffsetPx = centerX - (safePos * pxPerMs)
-                    val rulerH = 16.dp.toPx()
-                    val trackTop = rulerH + 3.dp.toPx()
-                    val trackBottom = size.height - 5.dp.toPx()
+                    val playheadOffsetPx = centerX - (activePos * activePxPerMs)
+                    val trackTop = 4.dp.toPx()
+                    val trackBottom = size.height - 4.dp.toPx()
                     val trackH = (trackBottom - trackTop).coerceAtLeast(12f)
 
-                    // 1. Time Ruler Ticks (only visible range in viewport)
-                    val stepMs = when {
-                        pxPerSec >= 110f -> 500L
-                        pxPerSec >= 55f -> 1_000L
-                        pxPerSec >= 22f -> 2_000L
-                        pxPerSec >= 8f -> 5_000L
-                        else -> 15_000L
-                    }
-                    val visibleStartMs = ((0f - playheadOffsetPx) / pxPerMs).toLong().coerceAtLeast(0L)
-                    val visibleEndMs = ((size.width - playheadOffsetPx) / pxPerMs).toLong().coerceAtMost(safeTotalDur)
-                    val firstTick = (visibleStartMs / stepMs) * stepMs
-                    var t = firstTick
-                    while (t <= visibleEndMs + stepMs) {
-                        val x = playheadOffsetPx + t * pxPerMs
-                        if (x in -4f..(size.width + 4f)) {
-                            val isMajor = (t % (stepMs * 2L) == 0L)
-                            drawLine(
-                                color = rulerTickColor,
-                                start = Offset(x, if (isMajor) 2.dp.toPx() else 6.dp.toPx()),
-                                end = Offset(x, rulerH),
-                                strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
-                            )
-                        }
-                        t += stepMs
-                    }
-
-                    // 2. Segments (viewport-culled thumbnails + borders + trim handles)
-                    val selId = selectedSegmentId ?: mainSegments.firstOrNull()?.id
-                    val tileWidthPx = (trackH * 1.1f).coerceAtLeast(28f)
+                    val selId = selectedSegmentId ?: displaySegments.firstOrNull()?.id
+                    val tileWidthPx = (trackH * 1.15f).coerceAtLeast(26f)
                     var accMs = 0L
 
-                    mainSegments.forEachIndexed { idx, seg ->
+                    displaySegments.forEachIndexed { idx, seg ->
                         val segDurMs = seg.durationMs
-                        val rawLeft = playheadOffsetPx + accMs * pxPerMs + (if (idx > 0) gapWidthPx * 0.5f else 0f)
-                        val rawRight = playheadOffsetPx + (accMs + segDurMs) * pxPerMs - (if (idx < mainSegments.lastIndex) gapWidthPx * 0.5f else 0f)
+                        val rawLeft = playheadOffsetPx + accMs * activePxPerMs +
+                            (if (idx > 0) gapWidthPx * 0.5f else 0f)
+                        val rawRight = playheadOffsetPx + (accMs + segDurMs) * activePxPerMs -
+                            (if (idx < displaySegments.lastIndex) gapWidthPx * 0.5f else 0f)
                         val segVisualRight = maxOf(rawRight, rawLeft + 6f)
                         accMs += segDurMs
 
-                        // Skip completely off-screen segments
                         if (segVisualRight < -24f || rawLeft > size.width + 24f) {
                             return@forEachIndexed
                         }
@@ -557,20 +666,20 @@ internal fun CropTimelineBar(
                         val isSegSelected = seg.id == selId
 
                         if (visWidth > 0.5f) {
-                            // Segment background
-                            drawRoundRect(
-                                color = Color(0xFF192234),
-                                topLeft = Offset(visLeft, trackTop),
-                                size = Size(visWidth, trackH),
-                                cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                            )
-
-                            // Clip strictly to visible slice & draw tiled thumbnails mapped to source times
-                            if (thumbImages.isNotEmpty()) {
+                            if (thumbImages.isEmpty()) {
+                                drawRoundRect(
+                                    color = placeholderTrackColor,
+                                    topLeft = Offset(visLeft, trackTop),
+                                    size = Size(visWidth, trackH),
+                                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                                )
+                            } else {
                                 clipRect(visLeft, trackTop, visRight, trackBottom) {
                                     val fullSegW = (segVisualRight - rawLeft).coerceAtLeast(1f)
-                                    val firstTile = floor(((visLeft - rawLeft) / tileWidthPx).toDouble()).toInt().coerceAtLeast(0)
-                                    val lastTile = ceil(((visRight - rawLeft) / tileWidthPx).toDouble()).toInt().coerceAtLeast(firstTile)
+                                    val firstTile = floor(((visLeft - rawLeft) / tileWidthPx).toDouble())
+                                        .toInt().coerceAtLeast(0)
+                                    val lastTile = ceil(((visRight - rawLeft) / tileWidthPx).toDouble())
+                                        .toInt().coerceAtLeast(firstTile)
                                     for (tileIdx in firstTile..lastTile) {
                                         val tileLeft = rawLeft + tileIdx * tileWidthPx
                                         val tileRight = minOf(tileLeft + tileWidthPx, segVisualRight)
@@ -586,15 +695,17 @@ internal fun CropTimelineBar(
                                             srcOffset = IntOffset.Zero,
                                             srcSize = IntSize(img.width, img.height),
                                             dstOffset = IntOffset(tileLeft.roundToInt(), trackTop.roundToInt()),
-                                            dstSize = IntSize(ceil(tileW).toInt().coerceAtLeast(1), trackH.roundToInt().coerceAtLeast(1))
+                                            dstSize = IntSize(
+                                                ceil(tileW).toInt().coerceAtLeast(1),
+                                                trackH.roundToInt().coerceAtLeast(1)
+                                            )
                                         )
                                     }
                                 }
                             }
 
-                            // Perimeter border
                             drawRoundRect(
-                                color = if (isSegSelected) Color.White else Color.White.copy(alpha = 0.28f),
+                                color = if (isSegSelected) Color.White else Color.White.copy(alpha = 0.42f),
                                 topLeft = Offset(visLeft, trackTop),
                                 size = Size(visWidth, trackH),
                                 cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx()),
@@ -605,7 +716,7 @@ internal fun CropTimelineBar(
                         // Draggable Left & Right Trim Handles on selected segment
                         if (isSegSelected) {
                             if (rawLeft in -handleWidthPx..(size.width + handleWidthPx)) {
-                                val hl = (rawLeft - handleWidthPx * 0.35f)
+                                val hl = rawLeft - handleWidthPx * 0.35f
                                 drawRoundRect(
                                     color = Color.White,
                                     topLeft = Offset(hl, trackTop - 1.dp.toPx()),
@@ -613,14 +724,14 @@ internal fun CropTimelineBar(
                                     cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                                 )
                                 drawLine(
-                                    color = Color(0xFF101622),
-                                    start = Offset(hl + handleWidthPx * 0.5f, trackTop + trackH * 0.26f),
-                                    end = Offset(hl + handleWidthPx * 0.5f, trackBottom - trackH * 0.26f),
+                                    color = selectionBlue,
+                                    start = Offset(hl + handleWidthPx * 0.5f, trackTop + trackH * 0.25f),
+                                    end = Offset(hl + handleWidthPx * 0.5f, trackBottom - trackH * 0.25f),
                                     strokeWidth = 2.dp.toPx()
                                 )
                             }
                             if (segVisualRight in -handleWidthPx..(size.width + handleWidthPx)) {
-                                val hr = (segVisualRight - handleWidthPx * 0.65f)
+                                val hr = segVisualRight - handleWidthPx * 0.65f
                                 drawRoundRect(
                                     color = Color.White,
                                     topLeft = Offset(hr, trackTop - 1.dp.toPx()),
@@ -628,16 +739,16 @@ internal fun CropTimelineBar(
                                     cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
                                 )
                                 drawLine(
-                                    color = Color(0xFF101622),
-                                    start = Offset(hr + handleWidthPx * 0.5f, trackTop + trackH * 0.26f),
-                                    end = Offset(hr + handleWidthPx * 0.5f, trackBottom - trackH * 0.26f),
+                                    color = selectionBlue,
+                                    start = Offset(hr + handleWidthPx * 0.5f, trackTop + trackH * 0.25f),
+                                    end = Offset(hr + handleWidthPx * 0.5f, trackBottom - trackH * 0.25f),
                                     strokeWidth = 2.dp.toPx()
                                 )
                             }
                         }
 
-                        // Visible Split Seam marker after this segment
-                        if (idx < mainSegments.lastIndex) {
+                        // Split Seam Marker between adjacent segments
+                        if (idx < displaySegments.lastIndex) {
                             val seamX = segVisualRight + gapWidthPx * 0.5f
                             if (seamX in -12f..(size.width + 12f)) {
                                 drawRoundRect(
@@ -656,22 +767,18 @@ internal fun CropTimelineBar(
                         }
                     }
 
-                    // 3. Fixed Center Playhead Needle
+                    // Fixed Center Playhead Needle
                     drawLine(
-                        color = Color.White,
+                        color = selectionBlue,
                         start = Offset(centerX, 0f),
                         end = Offset(centerX, size.height),
-                        strokeWidth = 2.2.dp.toPx()
+                        strokeWidth = 2.5.dp.toPx()
                     )
-                    drawCircle(
-                        color = selectionBlue,
-                        radius = 4.5.dp.toPx(),
-                        center = Offset(centerX, 5.dp.toPx())
-                    )
-                    drawCircle(
+                    drawLine(
                         color = Color.White,
-                        radius = 2.dp.toPx(),
-                        center = Offset(centerX, 5.dp.toPx())
+                        start = Offset(centerX, 2.dp.toPx()),
+                        end = Offset(centerX, size.height - 2.dp.toPx()),
+                        strokeWidth = 1.2.dp.toPx()
                     )
                 }
 
@@ -679,7 +786,7 @@ internal fun CropTimelineBar(
                 openGapMenu?.let { gap ->
                     Box(
                         modifier = Modifier
-                            .offset { IntOffset(gap.anchorX.coerceIn(0f, viewportWidthPx).roundToInt(), 20) }
+                            .offset { IntOffset(gap.anchorX.coerceIn(0f, viewportWidthPx).roundToInt(), 14) }
                             .size(1.dp)
                     ) {
                         DropdownMenu(
@@ -732,8 +839,8 @@ internal fun CropTimelineBar(
             }
 
             // Bottom Timeline Action Bar: ONLY Split and Delete
-            val canSplit = mainSegments.isNotEmpty()
-            val canDelete = mainSegments.size > 1
+            val canSplit = displaySegments.isNotEmpty()
+            val canDelete = displaySegments.size > 1
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

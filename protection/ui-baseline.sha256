@@ -7,10 +7,10 @@ e9699b27260a7d98fca3ab377f5db55d7a8a9e1f027a5ca8639e80455a051dd6  app/src/main/j
 be9fbfea7cb9ac25a7ff6b2637fe28fe5e5b1786415f2178d3bbc8005aeb788b  app/src/main/java/com/example/framescope/ui/VideoPlayerScreen.kt
 da396a6a1aa67d6f9b333a560d3b84fe449775ed15811eff8dd62dc60683e3bb  app/src/main/java/com/example/framescope/ui/components/NeumorphicGlass.kt
 7fd6755ab4ad8d6cdd6223994797cf497a6921706a9b87d2b8626c9fb74de4e5  app/src/main/java/com/example/framescope/ui/components/OptionCards.kt
-557de175f1b5e4e3e3888183aad2044b65f5e0bbe36354e268c6716ae1df9e91  app/src/main/java/com/example/framescope/ui/crop/CropTimelineBar.kt
+b101b0610e696846d3d40ff873ce85f886a7fc54dba6af2b40838dcabb7d7670  app/src/main/java/com/example/framescope/ui/crop/CropTimelineBar.kt
 f3893df910046186bfc7d7c640e6456f00867ba515aece79c98b4a1f1502fbd5  app/src/main/java/com/example/framescope/ui/crop/CropToolScreen.kt
 4ff9a1222be811bf99208a43c3b87c9ec47f5e332f3aa92a625183ae7a8f66e9  app/src/main/java/com/example/framescope/ui/crop/CropToolSections.kt
-810f85f330d635fff53fc18f20a20e91ac9c667879a499fdeb2736ca47681ff4  app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
+1e0489eeb560dd101f4c670665ac050f86b770efe9e08f549efa04a7c07ab8a5  app/src/main/java/com/example/framescope/ui/crop/CropWorkspaceCanvas.kt
 b51affb76404d23d8f62a92bc79aff5de7a9c5e47bb8f1391457895b8b402776  app/src/main/java/com/example/framescope/ui/crop/ProjectMediaViewer.kt
 d5c49b050efe5ac0ee3f2be3ecd24d62fe71663914efaf51f7f4e2ab8be501e8  app/src/main/java/com/example/framescope/ui/navigation/AppNavigation.kt
 f928a4424b91e7f3f29168e13af05c39a8cc68a888c3f8e9aabe51b3e52f00c9  app/src/main/java/com/example/framescope/ui/theme/Theme.kt
