@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -110,13 +111,13 @@ class EncodingForegroundService : Service() {
         if (!sessionActive.get() || tearingDown.get() || isPaused == pause) return
         isPaused = pause
         if (pause) {
-            muxer?.setPaused(true)
-            audioCapture?.setPaused(true)
             displayCapture?.pause()
+            audioCapture?.setPaused(true)
+            muxer?.setPaused(true)
         } else {
-            displayCapture?.resume()
-            audioCapture?.setPaused(false)
             muxer?.setPaused(false)
+            audioCapture?.setPaused(false)
+            displayCapture?.resume()
         }
 
         val path = currentOutputPath ?: return
@@ -227,11 +228,12 @@ class EncodingForegroundService : Service() {
 
             val targetWidth = vEncoder.configuredWidth
             val targetHeight = vEncoder.configuredHeight
-            val audioSampleRate = EncodingSpec.AUDIO_SAMPLE_RATE
+            val (audioSampleRate, audioChannelCount) = resolveNativeAudioFormat(audioSource)
 
             val aEnc = NativeAudioEncoder(
                 muxer = nativeMuxer,
                 sampleRate = audioSampleRate,
+                channelCount = audioChannelCount,
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Audio encoder error")
                 }
@@ -246,6 +248,7 @@ class EncodingForegroundService : Service() {
                 projection = mediaProjection,
                 encoder = aEnc,
                 sampleRate = audioSampleRate,
+                channelCount = audioChannelCount,
                 onFatalError = { err ->
                     stopRecording(fatalError = err.message ?: "Audio capture error")
                 }
@@ -382,6 +385,43 @@ class EncodingForegroundService : Service() {
         }
     }
 
+    private fun resolveNativeAudioFormat(audioSource: AudioSourceMode): Pair<Int, Int> {
+        val am = getSystemService(AUDIO_SERVICE) as? AudioManager
+        val mixerRate = am?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)
+            ?.toIntOrNull()
+            ?.takeIf { it == 44_100 || it == 48_000 }
+            ?: EncodingSpec.AUDIO_SAMPLE_RATE
+
+        // Match native channel layout cleanly without unnecessary Stereo<->Mono conversion:
+        // Internal playback mixer is stereo; microphone input is mono.
+        val preferredChannels = if (audioSource == AudioSourceMode.INTERNAL_AUDIO) 2 else 1
+        val preferredMask = if (preferredChannels == 2) {
+            AudioFormat.CHANNEL_IN_STEREO
+        } else {
+            AudioFormat.CHANNEL_IN_MONO
+        }
+        val effectiveChannels = if (preferredChannels == 2 &&
+            AudioRecord.getMinBufferSize(mixerRate, preferredMask, AudioFormat.ENCODING_PCM_16BIT) > 0
+        ) {
+            2
+        } else {
+            1
+        }
+        val effectiveMask = if (effectiveChannels == 2) {
+            AudioFormat.CHANNEL_IN_STEREO
+        } else {
+            AudioFormat.CHANNEL_IN_MONO
+        }
+        val effectiveRate = if (
+            AudioRecord.getMinBufferSize(mixerRate, effectiveMask, AudioFormat.ENCODING_PCM_16BIT) > 0
+        ) {
+            mixerRate
+        } else {
+            EncodingSpec.AUDIO_SAMPLE_RATE
+        }
+        return effectiveRate to effectiveChannels
+    }
+
     private fun stopRecording(fatalError: String?) {
         if (!tearingDown.compareAndSet(false, true)) return
 
@@ -422,10 +462,9 @@ class EncodingForegroundService : Service() {
                 runCatching { projection?.stop() }
                 projection = null
 
-                hasSamples = muxer?.hasRecordedSamples() == true
-                runCatching { muxer?.stopAndRelease() }
-                if (!hasSamples) {
-                    hasSamples = muxer?.hasRecordedSamples() == true
+                muxer?.let { activeMuxer ->
+                    runCatching { activeMuxer.stopAndRelease() }
+                    hasSamples = activeMuxer.hasRecordedSamples()
                 }
                 muxer = null
             }

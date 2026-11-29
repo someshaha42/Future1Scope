@@ -144,6 +144,9 @@ class CaptureResizeHandler(
     private val lockedWidth: Int = 0,
     private val lockedHeight: Int = 0
 ) {
+    private var lastAppliedWidth = lockedWidth
+    private var lastAppliedHeight = lockedHeight
+
     fun onCaptureSizeChanged(
         captureWidth: Int,
         captureHeight: Int
@@ -153,8 +156,12 @@ class CaptureResizeHandler(
         } else {
             getOutputDimensions(mode, captureWidth, captureHeight)
         }
-        runCatching {
-            virtualDisplay.resize(outputSize.width, outputSize.height, densityDpi)
+        if (outputSize.width != lastAppliedWidth || outputSize.height != lastAppliedHeight) {
+            lastAppliedWidth = outputSize.width
+            lastAppliedHeight = outputSize.height
+            runCatching {
+                virtualDisplay.resize(outputSize.width, outputSize.height, densityDpi)
+            }
         }
         renderer.updateInputSize(captureWidth, captureHeight)
         renderer.updateOutputSize(outputSize.width, outputSize.height)

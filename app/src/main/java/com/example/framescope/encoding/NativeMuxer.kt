@@ -6,9 +6,9 @@ import android.media.MediaMuxer
 import java.nio.ByteBuffer
 
 /**
- * One MP4 muxer for the video and audio tracks.
- * All muxer operations are serialized under one lock, with pre-start sample buffering
- * and monotonic timestamp enforcement to ensure valid, playable MP4 files on all devices.
+ * Thread-safe MP4 muxer for video and audio tracks.
+ * Reuses a single BufferInfo for writes, anchors both tracks onto a unified zero-based timeline
+ * starting at the first video keyframe, and cleans up bounded pre-start buffers immediately.
  */
 class NativeMuxer(outputPath: String) {
 
@@ -22,6 +22,7 @@ class NativeMuxer(outputPath: String) {
         outputPath,
         MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
     )
+    private val sharedWriteInfo = MediaCodec.BufferInfo()
 
     private var videoTrack = -1
     private var audioTrack = -1
@@ -30,14 +31,15 @@ class NativeMuxer(outputPath: String) {
     private var stopped = false
     private var wroteAnySample = false
 
+    private var sessionBasePtsUs = -1L
     private var lastVideoPtsUs = -1L
     private var lastAudioPtsUs = -1L
     private var paused = false
     private var pauseStartedUs = -1L
     private var totalPausedUs = 0L
 
-    private val pendingVideo = ArrayDeque<PendingSample>()
-    private val pendingAudio = ArrayDeque<PendingSample>()
+    private val pendingVideo = ArrayDeque<PendingSample>(MAX_PENDING_VIDEO)
+    private val pendingAudio = ArrayDeque<PendingSample>(MAX_PENDING_AUDIO)
 
     fun disableAudioTrack() {
         synchronized(lock) {
@@ -73,13 +75,16 @@ class NativeMuxer(outputPath: String) {
     }
 
     private fun flushPendingSamples() {
-        // Ensure video starts cleanly on an IDR keyframe if one is buffered
+        // Ensure video starts cleanly on an IDR keyframe and lock sessionBasePtsUs to it
         if (videoTrack >= 0 && pendingVideo.isNotEmpty()) {
             val firstKeyframeIdx = pendingVideo.indexOfFirst {
                 (it.info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
             }
             if (firstKeyframeIdx > 0) {
                 repeat(firstKeyframeIdx) { pendingVideo.removeFirst() }
+            }
+            if (pendingVideo.isNotEmpty() && sessionBasePtsUs < 0L) {
+                sessionBasePtsUs = pendingVideo.first().info.presentationTimeUs
             }
             while (pendingVideo.isNotEmpty()) {
                 val sample = pendingVideo.removeFirst()
@@ -90,6 +95,15 @@ class NativeMuxer(outputPath: String) {
         }
 
         if (audioTrack >= 0 && pendingAudio.isNotEmpty()) {
+            if (sessionBasePtsUs < 0L) {
+                sessionBasePtsUs = pendingAudio.first().info.presentationTimeUs
+            }
+            // Discard pre-keyframe audio packets so A/V start aligned at 0 us
+            while (pendingAudio.isNotEmpty() &&
+                pendingAudio.first().info.presentationTimeUs + AUDIO_PRE_KEYFRAME_ALLOWANCE_US < sessionBasePtsUs
+            ) {
+                pendingAudio.removeFirst()
+            }
             while (pendingAudio.isNotEmpty()) {
                 val sample = pendingAudio.removeFirst()
                 writeSampleSafe(audioTrack, sample.buffer, sample.info, isVideo = false)
@@ -126,7 +140,6 @@ class NativeMuxer(outputPath: String) {
             }
             if (!started) {
                 if (pendingVideo.size >= MAX_PENDING_VIDEO) {
-                    // Keep the most recent keyframe onwards so the buffer stays bounded
                     val nextKey = pendingVideo.drop(1).indexOfFirst {
                         (it.info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
                     }
@@ -182,7 +195,10 @@ class NativeMuxer(outputPath: String) {
         isVideo: Boolean
     ) {
         if (trackIndex < 0 || info.size <= 0) return
-        val adjustedPtsUs = (info.presentationTimeUs - totalPausedUs).coerceAtLeast(0L)
+        if (sessionBasePtsUs < 0L) {
+            sessionBasePtsUs = info.presentationTimeUs
+        }
+        val adjustedPtsUs = (info.presentationTimeUs - sessionBasePtsUs - totalPausedUs).coerceAtLeast(0L)
         val safePtsUs = if (isVideo) {
             val clamped = if (lastVideoPtsUs >= 0L && adjustedPtsUs <= lastVideoPtsUs) {
                 lastVideoPtsUs + 1L
@@ -201,10 +217,8 @@ class NativeMuxer(outputPath: String) {
             clamped
         }
 
-        val normalizedInfo = MediaCodec.BufferInfo().apply {
-            set(info.offset, info.size, safePtsUs, info.flags)
-        }
-        muxer.writeSampleData(trackIndex, data, normalizedInfo)
+        sharedWriteInfo.set(info.offset, info.size, safePtsUs, info.flags)
+        muxer.writeSampleData(trackIndex, data, sharedWriteInfo)
         wroteAnySample = true
     }
 
@@ -238,7 +252,8 @@ class NativeMuxer(outputPath: String) {
     }
 
     private companion object {
-        const val MAX_PENDING_VIDEO = 180
-        const val MAX_PENDING_AUDIO = 300
+        const val MAX_PENDING_VIDEO = 60
+        const val MAX_PENDING_AUDIO = 64
+        const val AUDIO_PRE_KEYFRAME_ALLOWANCE_US = 22_000L
     }
 }

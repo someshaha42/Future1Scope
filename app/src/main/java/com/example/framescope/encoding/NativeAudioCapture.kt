@@ -8,10 +8,13 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
+import android.media.AudioTimestamp
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
+import android.os.Process
 import com.example.framescope.data.AudioSourceMode
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 class NativeAudioCapture(
     private val context: Context,
@@ -19,35 +22,61 @@ class NativeAudioCapture(
     private val projection: MediaProjection,
     private val encoder: NativeAudioEncoder,
     private val sampleRate: Int = EncodingSpec.AUDIO_SAMPLE_RATE,
+    private val channelCount: Int = EncodingSpec.AUDIO_CHANNEL_COUNT,
     private val onFatalError: (Throwable) -> Unit
 ) {
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val pauseSync = Object()
     private var recorder: AudioRecord? = null
     private var captureThread: Thread? = null
 
     fun setPaused(isPaused: Boolean) {
-        paused.set(isPaused)
+        synchronized(pauseSync) {
+            if (paused.getAndSet(isPaused) == isPaused) return
+            val activeRecorder = recorder
+            if (isPaused) {
+                // Stop hardware capture while paused so HAL ring buffers do not accumulate stale audio
+                runCatching { activeRecorder?.stop() }
+            } else {
+                runCatching { activeRecorder?.startRecording() }
+            }
+            pauseSync.notifyAll()
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun start() {
+        val channelMask = if (channelCount >= 2) {
+            AudioFormat.CHANNEL_IN_STEREO
+        } else {
+            AudioFormat.CHANNEL_IN_MONO
+        }
+        val bytesPerFrame = (channelCount * 2).coerceAtLeast(2)
+        val aacFrameBytes = 1024 * bytesPerFrame
+
         val minBuffer = AudioRecord.getMinBufferSize(
             sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
+            channelMask,
             AudioFormat.ENCODING_PCM_16BIT
         )
         check(minBuffer > 0) {
-            "AudioRecord does not support the required $sampleRate Hz Mono PCM format."
+            "AudioRecord does not support $sampleRate Hz (${channelCount}ch) PCM format."
         }
 
         val audioFormat = AudioFormat.Builder()
             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
             .setSampleRate(sampleRate)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+            .setChannelMask(channelMask)
             .build()
 
-        val recordBufferBytes = maxOf(minBuffer * 2, AAC_FRAME_BYTES * 4)
+        // Align capture chunk to 1 or 2 AAC frames for low latency without tiny-buffer frame drops
+        val alignedChunk = if (minBuffer > aacFrameBytes * 2) {
+            aacFrameBytes * 2
+        } else {
+            aacFrameBytes
+        }
+        val recordBufferBytes = maxOf(minBuffer * 4, alignedChunk * 8)
 
         val audioRecord = when (audioSourceMode) {
             AudioSourceMode.INTERNAL_AUDIO -> {
@@ -86,56 +115,97 @@ class NativeAudioCapture(
         audioRecord.startRecording()
 
         captureThread = Thread({
-            val chunkSize = minOf(AAC_FRAME_BYTES, maxOf(minBuffer, AAC_FRAME_BYTES))
-            val buffer = ByteArray(chunkSize)
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            val audioTimestamp = AudioTimestamp()
             var audioAnchorUs = -1L
             var totalFrames = 0L
+            var readCycles = 0
+            var wasPaused = false
+
             try {
                 while (running.get()) {
+                    if (paused.get()) {
+                        wasPaused = true
+                        synchronized(pauseSync) {
+                            while (paused.get() && running.get()) {
+                                pauseSync.wait(250L)
+                            }
+                        }
+                        continue
+                    }
+
+                    if (wasPaused) {
+                        wasPaused = false
+                        audioAnchorUs = -1L
+                        totalFrames = 0L
+                        readCycles = 0
+                    }
+
+                    val pcmBuffer = encoder.borrowPcmBuffer(alignedChunk)
                     val count = audioRecord.read(
-                        buffer,
+                        pcmBuffer,
                         0,
-                        buffer.size,
+                        alignedChunk,
                         AudioRecord.READ_BLOCKING
                     )
-                    when {
-                        count > 0 -> {
-                            if (paused.get()) {
-                                continue
+
+                    if (count > 0) {
+                        if (paused.get()) {
+                            encoder.recyclePcmBuffer(pcmBuffer)
+                            continue
+                        }
+
+                        val frames = (count / bytesPerFrame).toLong()
+                        val chunkDurationUs = frames * 1_000_000L / sampleRate
+                        val nowUs = System.nanoTime() / 1_000L
+
+                        // Anchor and periodically calibrate against hardware CLOCK_MONOTONIC timestamps when supported
+                        var hwSyncUs: Long? = null
+                        if (audioAnchorUs < 0L || (readCycles and 31) == 0) {
+                            val tsStatus = runCatching {
+                                audioRecord.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_MONOTONIC)
+                            }.getOrDefault(AudioRecord.ERROR_INVALID_OPERATION)
+                            if (tsStatus == AudioRecord.SUCCESS && audioTimestamp.nanoTime > 0L) {
+                                val hwFrameUs = audioTimestamp.nanoTime / 1_000L
+                                val deltaFrames = totalFrames - audioTimestamp.framePosition
+                                hwSyncUs = hwFrameUs + (deltaFrames * 1_000_000L / sampleRate)
                             }
-                            val nowUs = System.nanoTime() / 1_000L
-                            val frames = count / 2L
-                            val chunkDurationUs = frames * 1_000_000L / sampleRate
-                            if (audioAnchorUs < 0L) {
-                                // Anchor on the first actual hardware PCM delivery to match Surface timestamps
-                                audioAnchorUs = (nowUs - chunkDurationUs).coerceAtLeast(0L)
+                        }
+                        readCycles++
+
+                        if (audioAnchorUs < 0L) {
+                            audioAnchorUs = (hwSyncUs ?: (nowUs - chunkDurationUs)).coerceAtLeast(0L)
+                        }
+
+                        var ptsUs = audioAnchorUs + (totalFrames * 1_000_000L / sampleRate)
+                        if (hwSyncUs != null) {
+                            val hwDriftUs = hwSyncUs - ptsUs
+                            if (abs(hwDriftUs) > MAX_HW_SYNC_DRIFT_US) {
+                                audioAnchorUs += hwDriftUs
+                                ptsUs = audioAnchorUs + (totalFrames * 1_000_000L / sampleRate)
                             }
-                            var ptsUs = audioAnchorUs + (totalFrames * 1_000_000L / sampleRate)
-                            // Re-anchor smoothly if hardware capture stalls > 80ms to keep A/V lip-sync tight
+                        } else {
                             val driftUs = nowUs - (ptsUs + chunkDurationUs)
-                            if (kotlin.math.abs(driftUs) > MAX_AV_DRIFT_US) {
+                            if (abs(driftUs) > MAX_AV_DRIFT_US) {
                                 audioAnchorUs += driftUs
                                 ptsUs = audioAnchorUs + (totalFrames * 1_000_000L / sampleRate)
                             }
-                            encoder.queuePcm(
-                                buffer.copyOf(count),
-                                count,
-                                ptsUs
-                            )
-                            totalFrames += frames
                         }
-                        count == 0 -> {
-                            Thread.sleep(5)
-                        }
-                        else -> {
-                            if (running.get()) {
-                                if (count == AudioRecord.ERROR_DEAD_OBJECT ||
-                                    count == AudioRecord.ERROR_INVALID_OPERATION
-                                ) {
-                                    onFatalError(IllegalStateException("Audio capture stopped ($count)"))
-                                    break
-                                }
-                                Thread.sleep(10)
+
+                        encoder.queuePcm(
+                            pcm = pcmBuffer,
+                            size = count,
+                            presentationTimeUs = ptsUs
+                        )
+                        totalFrames += frames
+                    } else {
+                        encoder.recyclePcmBuffer(pcmBuffer)
+                        if (count < 0 && running.get()) {
+                            if (count == AudioRecord.ERROR_DEAD_OBJECT ||
+                                count == AudioRecord.ERROR_INVALID_OPERATION
+                            ) {
+                                onFatalError(IllegalStateException("Audio capture stopped ($count)"))
+                                break
                             }
                         }
                     }
@@ -146,7 +216,6 @@ class NativeAudioCapture(
                 if (running.get()) onFatalError(t)
             }
         }, "AudioCaptureThread").apply {
-            priority = Thread.MAX_PRIORITY
             start()
         }
     }
@@ -180,6 +249,10 @@ class NativeAudioCapture(
 
     fun stop() {
         running.set(false)
+        synchronized(pauseSync) {
+            paused.set(false)
+            pauseSync.notifyAll()
+        }
         runCatching { recorder?.stop() }
         captureThread?.interrupt()
         runCatching { captureThread?.join(800) }
@@ -189,7 +262,7 @@ class NativeAudioCapture(
     }
 
     companion object {
-        private const val AAC_FRAME_BYTES = 2048 // 1024 Mono 16-bit samples = 1 AAC frame
-        private const val MAX_AV_DRIFT_US = 80_000L
+        private const val MAX_HW_SYNC_DRIFT_US = 30_000L
+        private const val MAX_AV_DRIFT_US = 120_000L
     }
 }

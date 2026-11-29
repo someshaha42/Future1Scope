@@ -35,6 +35,8 @@ object EncodingSpec {
         existingProjectVideoBitrate: Int,
         bitrateMode: Int?,
         frameRate: Int,
+        operatingRate: Int? = null,
+        priority: Int? = 0,
         includeColorMetadata: Boolean = true
     ) {
         require(existingProjectVideoBitrate > 0) {
@@ -49,6 +51,12 @@ object EncodingSpec {
             MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
         )
         format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, GOP_SECONDS)
+        if (priority != null) {
+            format.setInteger(MediaFormat.KEY_PRIORITY, priority)
+        }
+        if (operatingRate != null && operatingRate > 0) {
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+        }
         if (includeColorMetadata) {
             format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
             format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
@@ -57,18 +65,23 @@ object EncodingSpec {
         format.setInteger(MediaFormat.KEY_FRAME_RATE, frameRate.coerceAtLeast(1))
     }
 
-    fun createAudioFormat(sampleRate: Int = AUDIO_SAMPLE_RATE): MediaFormat {
+    fun createAudioFormat(
+        sampleRate: Int = AUDIO_SAMPLE_RATE,
+        channelCount: Int = AUDIO_CHANNEL_COUNT,
+        bitrate: Int = if (channelCount > 1) 192_000 else AUDIO_BITRATE
+    ): MediaFormat {
         return MediaFormat.createAudioFormat(
             AUDIO_MIME,
             sampleRate,
-            AUDIO_CHANNEL_COUNT
+            channelCount
         ).apply {
             setInteger(
                 MediaFormat.KEY_AAC_PROFILE,
                 MediaCodecInfo.CodecProfileLevel.AACObjectLC
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, AUDIO_BITRATE)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16_384)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
         }
     }
 }
