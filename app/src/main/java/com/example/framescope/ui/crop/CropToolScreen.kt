@@ -52,14 +52,24 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.Crop
+import android.media.MediaFormat
 import android.text.format.DateFormat
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Audiotrack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
@@ -118,14 +128,17 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.framescope.R
 import com.example.framescope.capability.OptionSupportInfo
 import com.example.framescope.crop.CanvasAspectMode
-import com.example.framescope.crop.CodecPipelineSupport
 import com.example.framescope.crop.CropExportJob
 import com.example.framescope.crop.CropExportJobStatus
 import com.example.framescope.crop.CropMediaType
 import com.example.framescope.crop.CropProjectRecord
+import com.example.framescope.crop.ImportedMediaInfo
+import com.example.framescope.crop.VideoBitrateMode
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import com.example.framescope.ui.components.AeroGlassBackground
+import com.example.framescope.ui.components.FloatingInfoItemRow
+import com.example.framescope.ui.components.FloatingPassThroughInfoContainer
 import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.components.SupportStatusPill
@@ -163,6 +176,7 @@ fun CropToolScreen(
     var pendingDeleteProject by remember { mutableStateOf<CropProjectRecord?>(null) }
     var canvasMenuExpanded by remember { mutableStateOf(false) }
     var activeFloatingSlider by remember { mutableStateOf(ActiveFloatingCropSlider.NONE) }
+    var showMediaInfoOverlay by rememberSaveable { mutableStateOf(false) }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -195,6 +209,7 @@ fun CropToolScreen(
     LaunchedEffect(state.showImportPanel) {
         if (state.showImportPanel) {
             activeFloatingSlider = ActiveFloatingCropSlider.NONE
+            showMediaInfoOverlay = false
             viewModel.refreshRecentProjects()
         }
     }
@@ -317,7 +332,27 @@ fun CropToolScreen(
     val isWorkspaceEditingVisible = state.media != null && !state.showImportPanel
 
     AeroGlassBackground {
-        Box(modifier = Modifier.fillMaxSize()) {
+        FloatingPassThroughInfoContainer(
+            visible = showMediaInfoOverlay && isWorkspaceEditingVisible && state.media != null,
+            overlayTitle = if (state.media?.mediaType == CropMediaType.VIDEO) {
+                "Video & Pipeline Info"
+            } else {
+                "Image & Pipeline Info"
+            },
+            overlayTestTag = "crop_media_info_overlay",
+            overlayPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 86.dp, bottom = 20.dp),
+            overlayAlignment = Alignment.Center,
+            maxOverlayHeightFraction = 0.68f,
+            infoContent = {
+                val activeMedia = state.media
+                if (activeMedia != null) {
+                    CropMediaInfoOverlayContent(
+                        media = activeMedia,
+                        state = state
+                    )
+                }
+            }
+        ) {
         Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -412,7 +447,7 @@ fun CropToolScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 680.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (state.isLoadingMedia) {
                         Surface(
@@ -826,7 +861,8 @@ fun CropToolScreen(
                                     color = FrameScopeColors.SelectionBlueTint,
                                     border = BorderStroke(1.5.dp, FrameScopeColors.SelectionBlue),
                                     modifier = Modifier
-                                        .size(48.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .clickable(onClick = viewModel::toggleVideoPlayPause)
                                         .testTag("crop_preview_play_pause_button")
@@ -840,15 +876,16 @@ fun CropToolScreen(
                                             },
                                             contentDescription = if (state.isVideoPlaying) "Pause" else "Play",
                                             tint = FrameScopeColors.SelectionBlue,
-                                            modifier = Modifier.size(24.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
                             }
 
-                            Box(
+                            Row(
                                 modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterEnd
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
@@ -865,9 +902,9 @@ fun CropToolScreen(
                                         .testTag("crop_preview_button")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.Visibility,
@@ -881,12 +918,12 @@ fun CropToolScreen(
                                             } else {
                                                 FrameScopeColors.SelectionBlue
                                             },
-                                            modifier = Modifier.size(17.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                         Text(
                                             text = "Preview",
                                             style = MaterialTheme.typography.labelMedium.copy(
-                                                fontSize = 12.5.sp,
+                                                fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
                                             ),
                                             color = if (state.isPreviewMode) {
@@ -895,6 +932,41 @@ fun CropToolScreen(
                                                 FrameScopeColors.TextPrimary
                                             },
                                             maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (showMediaInfoOverlay) {
+                                        FrameScopeColors.SelectionBlue
+                                    } else {
+                                        FrameScopeColors.SelectionBlueTint
+                                    },
+                                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { showMediaInfoOverlay = !showMediaInfoOverlay }
+                                        .testTag("crop_info_button")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Info,
+                                            contentDescription = if (showMediaInfoOverlay) {
+                                                "Hide media & pipeline info"
+                                            } else {
+                                                "Show media & pipeline info"
+                                            },
+                                            tint = if (showMediaInfoOverlay) {
+                                                Color.White
+                                            } else {
+                                                FrameScopeColors.SelectionBlue
+                                            },
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
@@ -921,16 +993,6 @@ fun CropToolScreen(
                                 onSeek = viewModel::seekVideo,
                                 onTrimRangeChanged = viewModel::updateTrimRange
                             )
-
-                            VideoBitrateModeSection(
-                                originalBitrateBps = media.originalBitrateBps,
-                                bitrateModeSupport = state.bitrateModeSupport
-                            )
-
-                            VideoFormatSection(
-                                options = media.videoExportOptions,
-                                sourceExtension = media.extension
-                            )
                         } else {
                             ImageFormatSection(
                                 options = media.imageExportOptions,
@@ -952,7 +1014,6 @@ fun CropToolScreen(
                             formatLabel = formatLabel,
                             outputWidth = state.outputWidth,
                             outputHeight = state.outputHeight,
-                            pipelineSupport = state.pipelineSupport,
                             onExport = { runWithExportNotificationPermission(viewModel::startExport) },
                             onCancelExportJob = viewModel::cancelExportJob,
                             onDismissExportJob = viewModel::dismissExportJob,
@@ -964,7 +1025,7 @@ fun CropToolScreen(
                             onEditExportJob = viewModel::restoreExportHistoryItemForEdit
                         )
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
             }
@@ -1287,7 +1348,6 @@ private fun ExportActionCard(
     formatLabel: String,
     outputWidth: Int,
     outputHeight: Int,
-    pipelineSupport: CodecPipelineSupport?,
     onExport: () -> Unit,
     onCancelExportJob: (String) -> Unit,
     onDismissExportJob: (String) -> Unit,
@@ -1299,15 +1359,15 @@ private fun ExportActionCard(
 
     NeumorphicGlassCard(
         modifier = Modifier.testTag("crop_export_card"),
-        cornerRadius = 22.dp,
-        elevation = 6.dp,
+        cornerRadius = 18.dp,
+        elevation = 5.dp,
         accentBorder = if (runningCount > 0) FrameScopeColors.SelectionBlue else null
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             val btnShape = RoundedCornerShape(50)
             Button(
@@ -1317,12 +1377,12 @@ private fun ExportActionCard(
                     containerColor = FrameScopeColors.SelectionBlue,
                     contentColor = Color.White
                 ),
-                contentPadding = PaddingValues(vertical = 15.dp),
+                contentPadding = PaddingValues(vertical = 12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .minimumInteractiveComponentSize()
                     .shadow(
-                        elevation = 10.dp,
+                        elevation = 8.dp,
                         shape = btnShape,
                         ambientColor = FrameScopeColors.SelectionBlue.copy(alpha = 0.4f),
                         spotColor = FrameScopeColors.SelectionBlue.copy(alpha = 0.5f)
@@ -1332,12 +1392,15 @@ private fun ExportActionCard(
                 Icon(
                     imageVector = Icons.Rounded.Crop,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Export $formatLabel (${outputWidth}×${outputHeight})",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 )
             }
 
@@ -1371,28 +1434,6 @@ private fun ExportActionCard(
                         text = "Already exported & completed (100%). Edit crop, trim, or format to start a new export.",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = FrameScopeColors.ReadyGreen,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
-                }
-            }
-
-            if (pipelineSupport != null) {
-                val hasAnyHw = pipelineSupport.isHardwareDecoder || pipelineSupport.isHardwareEncoder
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("crop_export_codec_status"),
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (hasAnyHw) FrameScopeColors.ReadyGreenBg else FrameScopeColors.InsetTrack.copy(alpha = 0.55f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (hasAnyHw) FrameScopeColors.ReadyGreen.copy(alpha = 0.4f) else FrameScopeColors.GlassRimBottom
-                    )
-                ) {
-                    Text(
-                        text = pipelineSupport.statusText,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (hasAnyHw) FrameScopeColors.ReadyGreen else FrameScopeColors.TextSecondary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                     )
                 }
@@ -1842,6 +1883,203 @@ private fun ExportedImagePreviewDialog(
             }
         }
     }
+}
+
+@Composable
+private fun CropMediaInfoOverlayContent(
+    media: ImportedMediaInfo,
+    state: CropToolUiState
+) {
+    val pipeline = state.pipelineSupport
+    if (pipeline != null) {
+        val hasAnyHw = pipeline.isHardwareDecoder || pipeline.isHardwareEncoder
+        val hwDetail = buildList {
+            pipeline.decoderName?.let { add("Decoder: $it") }
+            pipeline.encoderName?.let { add("Encoder: $it") }
+        }.joinToString(" • ").ifBlank { null }
+        FloatingInfoItemRow(
+            label = "Codec Pipeline",
+            value = pipeline.statusText.removePrefix("✓ ").trim(),
+            subtitle = hwDetail,
+            icon = Icons.Rounded.Memory,
+            statusBadge = when {
+                pipeline.isHardwareDecoder && pipeline.isHardwareEncoder -> "✓ Hardware"
+                hasAnyHw -> "✓ Hybrid"
+                else -> "Software"
+            },
+            statusPositive = hasAnyHw
+        )
+    }
+
+    if (media.mediaType == CropMediaType.VIDEO) {
+        val mp4Option = media.videoExportOptions.firstOrNull()
+        val formatSupport = mp4Option?.supportInfo ?: OptionSupportInfo(isSupported = true)
+        val isOrigMp4 = mp4Option?.isOriginal == true ||
+            media.extension.equals("mp4", ignoreCase = true) ||
+            media.extension.equals("m4v", ignoreCase = true)
+        val formatDetail = if (isOrigMp4) {
+            "MP4 (Original Format)"
+        } else {
+            "${media.extension.uppercase(Locale.US).ifBlank { "Video" }} → MP4"
+        }
+        FloatingInfoItemRow(
+            label = "Export Format & Container",
+            value = formatDetail,
+            subtitle = "Container MIME: ${media.mimeType}${media.sourceVideoMime?.let { " • Track: $it" } ?: ""}",
+            icon = Icons.Rounded.Movie,
+            statusBadge = if (formatSupport.isSupported) "✓ Supported" else "Unsupported",
+            statusPositive = formatSupport.isSupported
+        )
+
+        val origBps = media.originalBitrateBps
+        val bitrateValue = if (origBps != null && origBps > 0L) {
+            val mbps = origBps / 1_000_000.0
+            val kbps = (origBps / 1_000L).coerceAtLeast(1L)
+            String.format(Locale.getDefault(), "%.2f Mbps (%d kbps)", mbps, kbps)
+        } else {
+            "Auto (Original Preservation)"
+        }
+        val origBitrateSupport = state.bitrateModeSupport[VideoBitrateMode.ORIGINAL_PRESERVATION]
+            ?: OptionSupportInfo(isSupported = true)
+        FloatingInfoItemRow(
+            label = "Video Bitrate",
+            value = bitrateValue,
+            subtitle = "Original Bitrate Preservation",
+            icon = Icons.Rounded.Tune,
+            statusBadge = if (origBitrateSupport.isSupported) "✓ Supported" else "Limited",
+            statusPositive = origBitrateSupport.isSupported
+        )
+    } else {
+        val selectedImg = state.selectedImageFormat ?: media.imageExportOptions.firstOrNull()
+        val imgSupport = selectedImg?.supportInfo ?: OptionSupportInfo(isSupported = true)
+        FloatingInfoItemRow(
+            label = "Image Format",
+            value = "${selectedImg?.label ?: media.extension.uppercase(Locale.US)} (Source: ${media.extension.uppercase(Locale.US)})",
+            subtitle = "${media.mimeType} • ${if (media.hasAlpha) "Alpha transparency supported" else "Opaque"}",
+            icon = Icons.Rounded.Movie,
+            statusBadge = if (imgSupport.isSupported) "✓ Supported" else "Fallback",
+            statusPositive = imgSupport.isSupported
+        )
+    }
+
+    val resSubtitle = buildString {
+        if (media.rotationDegrees != 0) {
+            append("Raw: ${media.rawWidth}×${media.rawHeight} (${media.rotationDegrees}° rotated) • ")
+        }
+        append("Crop Output: ${state.outputWidth}×${state.outputHeight}")
+    }
+    FloatingInfoItemRow(
+        label = "Resolution",
+        value = "${media.displayWidth} × ${media.displayHeight}",
+        subtitle = resSubtitle,
+        icon = Icons.Rounded.AspectRatio
+    )
+
+    FloatingInfoItemRow(
+        label = "Total File Size",
+        value = formatMediaFileSize(media.fileSizeBytes),
+        subtitle = media.displayName,
+        icon = Icons.Rounded.Storage
+    )
+
+    if (media.mediaType == CropMediaType.VIDEO) {
+        val chCount = media.audioChannelCount
+        val audioTitle = when {
+            media.audioMime == null && (chCount == null || chCount == 0) -> "No audio track"
+            chCount == 1 -> "Mono (1 Channel)"
+            chCount == 2 -> "Stereo (2 Channels)"
+            chCount != null && chCount > 2 -> "$chCount Channels"
+            else -> "Audio Present"
+        }
+        val audioDetails = buildList {
+            media.audioSampleRateHz?.let { sr ->
+                add(String.format(Locale.getDefault(), "%.1f kHz", sr / 1000.0))
+            }
+            media.audioMime?.let { mime ->
+                add(formatFriendlyAudioMime(mime))
+            }
+            media.audioBitrateBps?.let { bps ->
+                add("${(bps / 1_000L).coerceAtLeast(1L)} kbps")
+            }
+        }.joinToString(" • ").ifBlank { null }
+
+        FloatingInfoItemRow(
+            label = "Audio Channel Layout",
+            value = audioTitle,
+            subtitle = audioDetails,
+            icon = Icons.Rounded.Audiotrack
+        )
+
+        val colorDetails = listOfNotNull(
+            formatColorStandardLabel(media.colorStandard),
+            formatColorRangeLabel(media.colorRange),
+            formatColorTransferLabel(media.colorTransfer)
+        ).joinToString(" • ").ifBlank { null }
+        FloatingInfoItemRow(
+            label = "Frame Rate & Duration",
+            value = "${media.fps} fps • ${formatTimelineMs(media.durationMs)}",
+            subtitle = colorDetails,
+            icon = Icons.Rounded.Speed
+        )
+    }
+
+    val originBase = media.sourceOriginLabel ?: "Gallery / Media Library"
+    val originValue = if (state.currentLocalCopyPath != null) {
+        "$originBase (App Copy)"
+    } else {
+        originBase
+    }
+    FloatingInfoItemRow(
+        label = "Source / Download Location",
+        value = originValue,
+        subtitle = state.currentSourceUriString ?: media.uri.toString(),
+        icon = Icons.Rounded.FolderOpen
+    )
+}
+
+private fun formatMediaFileSize(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return "Unknown"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    val gb = mb / 1024.0
+    val locale = Locale.getDefault()
+    return when {
+        gb >= 1.0 -> String.format(locale, "%.2f GB", gb)
+        mb >= 1.0 -> String.format(locale, "%.2f MB", mb)
+        kb >= 1.0 -> String.format(locale, "%.1f KB", kb)
+        else -> "$bytes B"
+    }
+}
+
+private fun formatFriendlyAudioMime(mime: String): String {
+    return when {
+        mime.contains("mp4a", ignoreCase = true) || mime.contains("aac", ignoreCase = true) -> "AAC ($mime)"
+        mime.contains("opus", ignoreCase = true) -> "Opus ($mime)"
+        mime.contains("vorbis", ignoreCase = true) -> "Vorbis ($mime)"
+        mime.contains("mpeg", ignoreCase = true) -> "MP3 ($mime)"
+        mime.contains("flac", ignoreCase = true) -> "FLAC ($mime)"
+        else -> mime
+    }
+}
+
+private fun formatColorStandardLabel(standard: Int?): String? = when (standard) {
+    MediaFormat.COLOR_STANDARD_BT709 -> "BT.709"
+    MediaFormat.COLOR_STANDARD_BT601_PAL, MediaFormat.COLOR_STANDARD_BT601_NTSC -> "BT.601"
+    MediaFormat.COLOR_STANDARD_BT2020 -> "BT.2020"
+    else -> null
+}
+
+private fun formatColorRangeLabel(range: Int?): String? = when (range) {
+    MediaFormat.COLOR_RANGE_LIMITED -> "Limited Range"
+    MediaFormat.COLOR_RANGE_FULL -> "Full Range"
+    else -> null
+}
+
+private fun formatColorTransferLabel(transfer: Int?): String? = when (transfer) {
+    MediaFormat.COLOR_TRANSFER_SDR_VIDEO -> "SDR"
+    MediaFormat.COLOR_TRANSFER_HLG -> "HLG HDR"
+    MediaFormat.COLOR_TRANSFER_ST2084 -> "PQ HDR10"
+    else -> null
 }
 
 private fun launchShareSheet(

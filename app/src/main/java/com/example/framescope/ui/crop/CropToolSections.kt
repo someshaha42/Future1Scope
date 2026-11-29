@@ -58,8 +58,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -373,31 +375,80 @@ internal fun VideoTimelineSection(
     val latestEnd by rememberUpdatedState(safeEnd)
     val latestPos by rememberUpdatedState(safePos)
 
+    var editingBound by remember { mutableStateOf<TrimTimeBound?>(null) }
+
+    editingBound?.let { bound ->
+        TrimTimeInputDialog(
+            bound = bound,
+            durationMs = safeDuration,
+            currentStartMs = safeStart,
+            currentEndMs = safeEnd,
+            onDismiss = { editingBound = null },
+            onConfirmMs = { enteredMs ->
+                val minSpan = minOf(500L, safeDuration)
+                if (bound == TrimTimeBound.START) {
+                    val nextStart = enteredMs.coerceIn(0L, (safeEnd - minSpan).coerceAtLeast(0L))
+                    onTrimRangeChanged(nextStart, safeEnd)
+                    onSeek(nextStart, false)
+                } else {
+                    val nextEnd = enteredMs.coerceIn((safeStart + minSpan).coerceAtMost(safeDuration), safeDuration)
+                    onTrimRangeChanged(safeStart, nextEnd)
+                    onSeek(nextEnd, false)
+                }
+                editingBound = null
+            }
+        )
+    }
+
     NeumorphicGlassCard(
         modifier = Modifier.testTag("crop_video_timeline_card"),
-        cornerRadius = 20.dp,
+        cornerRadius = 18.dp,
         elevation = 5.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Start ${formatTimelineMs(safeStart)}",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Default,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = FrameScopeColors.TextSecondary
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = FrameScopeColors.InnerSurface,
+                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { editingBound = TrimTimeBound.START }
+                        .testTag("trim_start_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Start ${formatTimelineMs(safeStart)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Default,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = FrameScopeColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit start time",
+                            tint = FrameScopeColors.SelectionBlue,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
+
                 Text(
                     text = formatTimelineMs(safePos),
                     style = MaterialTheme.typography.labelMedium.copy(
@@ -407,15 +458,39 @@ internal fun VideoTimelineSection(
                     ),
                     color = FrameScopeColors.SelectionBlue
                 )
-                Text(
-                    text = "End ${formatTimelineMs(safeEnd)}",
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Default,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = FrameScopeColors.TextSecondary
-                )
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = FrameScopeColors.InnerSurface,
+                    border = BorderStroke(1.dp, FrameScopeColors.SelectionBlue.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { editingBound = TrimTimeBound.END }
+                        .testTag("trim_end_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "End ${formatTimelineMs(safeEnd)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Default,
+                                fontFeatureSettings = "tnum",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = FrameScopeColors.TextPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = "Edit end time",
+                            tint = FrameScopeColors.SelectionBlue,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
             }
 
             val innerSurfaceColor = FrameScopeColors.InnerSurface
@@ -426,7 +501,7 @@ internal fun VideoTimelineSection(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(50.dp)
+                    .height(42.dp)
                     .testTag("crop_video_timeline")
                     .pointerInput(durationMs) {
                         awaitEachGesture {
@@ -608,49 +683,15 @@ internal fun AspectRatioSection(
         modifier = Modifier
             .alpha(if (enabled) 1f else 0.55f)
             .testTag("selection_aspect_ratio_section"),
-        cornerRadius = 22.dp,
-        elevation = 6.dp
+        cornerRadius = 18.dp,
+        elevation = 5.dp
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // Reference-style centered pill header with horizontal blue wing lines
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(1.5.dp)
-                        .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.65f))
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = FrameScopeColors.SelectionBlueTint,
-                    border = BorderStroke(1.25.dp, FrameScopeColors.SelectionBlue)
-                ) {
-                    Text(
-                        text = "Selection Area Aspect Ratio",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.5.sp
-                        ),
-                        color = FrameScopeColors.TextPrimary,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(1.5.dp)
-                        .background(FrameScopeColors.SelectionBlue.copy(alpha = 0.65f))
-                )
-            }
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val tileCount = CropAspectRatio.entries.size
@@ -773,20 +814,20 @@ private fun AspectRatioTile(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 3.dp, vertical = 6.dp),
+                .padding(horizontal = 2.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             AspectRatioGlyph(
                 ratio = ratio,
                 tint = tintColor,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(15.dp)
             )
             Text(
                 text = ratio.label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                    fontSize = 10.5.sp
+                    fontSize = 10.sp
                 ),
                 color = if (selected) FrameScopeColors.TextPrimary else FrameScopeColors.TextSecondary,
                 maxLines = 1,
@@ -933,8 +974,11 @@ internal fun ImageFormatSection(
     selected: ImageExportFormatOption?,
     onSelect: (ImageExportFormatOption) -> Unit
 ) {
-    SectionCard(title = "Export Format") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    SectionCard(
+        title = "Export Format",
+        compact = true
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -954,7 +998,7 @@ internal fun ImageFormatSection(
             }
 
             if (selected != null && !selected.supportInfo.isSupported && !selected.supportInfo.alternativeName.isNullOrBlank()) {
-                AlternativeInUseBanner(alternativeName = selected.supportInfo.alternativeName)
+                AlternativeInUseBanner(alternativeName = selected.supportInfo.alternativeName, compact = true)
             }
         }
     }
@@ -1484,6 +1528,163 @@ internal fun ProjectSourceSettingsDialog(
     )
 }
 
+private enum class TrimTimeBound {
+    START,
+    END
+}
+
+@Composable
+private fun TrimTimeInputDialog(
+    bound: TrimTimeBound,
+    durationMs: Long,
+    currentStartMs: Long,
+    currentEndMs: Long,
+    onDismiss: () -> Unit,
+    onConfirmMs: (Long) -> Unit
+) {
+    val initialMs = if (bound == TrimTimeBound.START) currentStartMs else currentEndMs
+    val initTotalSec = (initialMs.coerceAtLeast(0L) / 1_000L)
+    var hoursText by remember(bound, initialMs) {
+        mutableStateOf((initTotalSec / 3600L).toString())
+    }
+    var minutesText by remember(bound, initialMs) {
+        mutableStateOf(((initTotalSec % 3600L) / 60L).toString().padStart(2, '0'))
+    }
+    var secondsText by remember(bound, initialMs) {
+        mutableStateOf((initTotalSec % 60L).toString().padStart(2, '0'))
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val minSpan = minOf(500L, durationMs)
+    val allowedMinMs = if (bound == TrimTimeBound.START) 0L else (currentStartMs + minSpan).coerceAtMost(durationMs)
+    val allowedMaxMs = if (bound == TrimTimeBound.START) (currentEndMs - minSpan).coerceAtLeast(0L) else durationMs
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = FrameScopeColors.BackgroundSecondary,
+        title = {
+            Text(
+                text = if (bound == TrimTimeBound.START) "Set Start Time" else "Set End Time",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = FrameScopeColors.TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Valid range: ${formatTimelineMs(allowedMinMs)} – ${formatTimelineMs(allowedMaxMs)} (Total ${formatTimelineMs(durationMs)})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = FrameScopeColors.TextSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = hoursText,
+                        onValueChange = { raw ->
+                            hoursText = raw.filter { it.isDigit() }.take(3)
+                            errorText = null
+                        },
+                        singleLine = true,
+                        label = { Text("Hrs") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FrameScopeColors.SelectionBlue,
+                            unfocusedBorderColor = FrameScopeColors.BorderSubtle,
+                            focusedTextColor = FrameScopeColors.TextPrimary,
+                            unfocusedTextColor = FrameScopeColors.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("trim_input_hours")
+                    )
+                    Text(":", color = FrameScopeColors.TextSecondary, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = minutesText,
+                        onValueChange = { raw ->
+                            minutesText = raw.filter { it.isDigit() }.take(2)
+                            errorText = null
+                        },
+                        singleLine = true,
+                        label = { Text("Min") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FrameScopeColors.SelectionBlue,
+                            unfocusedBorderColor = FrameScopeColors.BorderSubtle,
+                            focusedTextColor = FrameScopeColors.TextPrimary,
+                            unfocusedTextColor = FrameScopeColors.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("trim_input_minutes")
+                    )
+                    Text(":", color = FrameScopeColors.TextSecondary, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(
+                        value = secondsText,
+                        onValueChange = { raw ->
+                            secondsText = raw.filter { it.isDigit() }.take(2)
+                            errorText = null
+                        },
+                        singleLine = true,
+                        label = { Text("Sec") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = FrameScopeColors.SelectionBlue,
+                            unfocusedBorderColor = FrameScopeColors.BorderSubtle,
+                            focusedTextColor = FrameScopeColors.TextPrimary,
+                            unfocusedTextColor = FrameScopeColors.TextPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("trim_input_seconds")
+                    )
+                }
+
+                if (errorText != null) {
+                    Text(
+                        text = errorText!!,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = FrameScopeColors.SpecRedText
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("trim_time_dialog_cancel")
+            ) {
+                Text("Cancel", color = FrameScopeColors.TextSecondary)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val h = hoursText.ifBlank { "0" }.toLongOrNull()
+                    val m = minutesText.ifBlank { "0" }.toLongOrNull()
+                    val s = secondsText.ifBlank { "0" }.toLongOrNull()
+                    if (h == null || m == null || s == null) {
+                        errorText = "Enter valid numeric values."
+                        return@TextButton
+                    }
+                    if (m >= 60L || s >= 60L) {
+                        errorText = "Minutes and seconds must be 00–59."
+                        return@TextButton
+                    }
+                    val targetMs = ((h * 3600L) + (m * 60L) + s) * 1_000L
+                    onConfirmMs(targetMs.coerceIn(allowedMinMs, allowedMaxMs))
+                },
+                modifier = Modifier.testTag("trim_time_dialog_apply")
+            ) {
+                Text("Apply", color = FrameScopeColors.SelectionBlue, fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
 internal fun formatTimelineMs(ms: Long): String {
     val totalSec = (ms.coerceAtLeast(0L) / 1_000L)
     val mins = totalSec / 60L
@@ -1496,3 +1697,4 @@ internal fun formatTimelineMs(ms: Long): String {
         String.format(locale, "%02d:%02d", mins, secs)
     }
 }
+

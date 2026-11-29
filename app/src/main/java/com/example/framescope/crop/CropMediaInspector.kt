@@ -10,10 +10,12 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.example.framescope.capability.DeviceCapabilityEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -123,6 +125,8 @@ object CropMediaInspector {
 
         val resolvedExt = ext.ifBlank { mimeToDefaultExtension(detectedMime) }.ifBlank { "png" }
         val exportOptions = buildImageExportOptions(resolvedExt, detectedMime, hasAlpha)
+        val fileSizeBytes = queryFileSizeBytes(context, uri)
+        val sourceOriginLabel = resolveSourceOriginLabel(context, uri)
 
         return ImportedMediaInfo(
             uri = uri,
@@ -136,6 +140,8 @@ object CropMediaInspector {
             displayWidth = width,
             displayHeight = height,
             hasAlpha = hasAlpha,
+            fileSizeBytes = fileSizeBytes,
+            sourceOriginLabel = sourceOriginLabel,
             imageExportOptions = exportOptions
         )
     }
@@ -160,13 +166,17 @@ object CropMediaInspector {
         var colorTransfer: Int? = null
         var originalBitrate: Long? = null
         var videoMime: String? = null
+        var audioMime: String? = null
+        var audioChannelCount: Int? = null
+        var audioSampleRateHz: Int? = null
+        var audioBitrateBps: Long? = null
 
         try {
             extractor.setDataSource(context, uri, null)
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
-                if (mime.startsWith("video/")) {
+                if (mime.startsWith("video/") && videoMime == null) {
                     videoMime = mime
                     if (format.containsKey(MediaFormat.KEY_WIDTH)) {
                         rawW = format.getInteger(MediaFormat.KEY_WIDTH)
@@ -204,7 +214,20 @@ object CropMediaInspector {
                             originalBitrate = trackBitrate
                         }
                     }
-                    break
+                } else if (mime.startsWith("audio/") && audioMime == null) {
+                    audioMime = mime
+                    if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                        val ch = runCatching { format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) }.getOrNull()
+                        if (ch != null && ch > 0) audioChannelCount = ch
+                    }
+                    if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        val sr = runCatching { format.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrNull()
+                        if (sr != null && sr > 0) audioSampleRateHz = sr
+                    }
+                    if (format.containsKey(MediaFormat.KEY_BIT_RATE)) {
+                        val ab = runCatching { format.getInteger(MediaFormat.KEY_BIT_RATE).toLong() }.getOrNull()
+                        if (ab != null && ab > 0L) audioBitrateBps = ab
+                    }
                 }
             }
 
@@ -255,6 +278,8 @@ object CropMediaInspector {
 
         val resolvedExt = ext.ifBlank { mimeToDefaultExtension(rawMime) }.ifBlank { "mp4" }
         val videoExportOptions = buildVideoExportOptions(resolvedExt, rawMime)
+        val fileSizeBytes = queryFileSizeBytes(context, uri)
+        val sourceOriginLabel = resolveSourceOriginLabel(context, uri)
 
         return ImportedMediaInfo(
             uri = uri,
@@ -274,6 +299,12 @@ object CropMediaInspector {
             colorRange = colorRange,
             colorTransfer = colorTransfer,
             sourceVideoMime = videoMime,
+            fileSizeBytes = fileSizeBytes,
+            sourceOriginLabel = sourceOriginLabel,
+            audioMime = audioMime,
+            audioChannelCount = audioChannelCount,
+            audioSampleRateHz = audioSampleRateHz,
+            audioBitrateBps = audioBitrateBps,
             videoExportOptions = videoExportOptions
         )
     }
@@ -465,6 +496,99 @@ object CropMediaInspector {
             }
         }
         return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "media_item" } ?: "media_item"
+    }
+
+    private fun queryFileSizeBytes(context: Context, uri: Uri): Long? {
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        val size = cursor.getLong(idx)
+                        if (size > 0L) return size
+                    }
+                }
+            }
+        }
+        runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                if (afd.length > 0L) return afd.length
+            }
+        }
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val fSize = uri.path?.let { File(it).length() } ?: 0L
+            if (fSize > 0L) return fSize
+        }
+        return null
+    }
+
+    private fun resolveSourceOriginLabel(context: Context, uri: Uri): String {
+        var relPath: String? = null
+        var bucketName: String? = null
+        runCatching {
+            val cols = arrayOf(
+                MediaStore.MediaColumns.RELATIVE_PATH,
+                MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+            )
+            context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                    if (relIdx >= 0 && !cursor.isNull(relIdx)) {
+                        relPath = cursor.getString(relIdx)?.trim()?.trimEnd('/')
+                    }
+                    val bIdx = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    if (bIdx >= 0 && !cursor.isNull(bIdx)) {
+                        bucketName = cursor.getString(bIdx)?.trim()
+                    }
+                }
+            }
+        }
+
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val parentName = uri.path?.let { File(it).parentFile?.name }.orEmpty()
+            return if (uri.path?.contains(context.filesDir.absolutePath) == true) {
+                "App Storage ($parentName)"
+            } else if (parentName.isNotBlank()) {
+                "Local File ($parentName)"
+            } else {
+                "Local File"
+            }
+        }
+
+        val authority = uri.authority.orEmpty().lowercase(Locale.US)
+        val pathStr = uri.path.orEmpty()
+        val lastSeg = uri.lastPathSegment.orEmpty()
+
+        val docFolder = if (authority == "com.android.externalstorage.documents" && lastSeg.contains(':')) {
+            val afterColon = lastSeg.substringAfter(':').substringBeforeLast('/', "")
+            afterColon.ifBlank { null }
+        } else {
+            null
+        }
+
+        val originPrefix = when {
+            authority.contains("downloads") ||
+                relPath?.startsWith("Download", ignoreCase = true) == true ||
+                bucketName.equals("Download", ignoreCase = true) ||
+                bucketName.equals("Downloads", ignoreCase = true) -> "Downloads"
+            authority.contains("photopicker") || pathStr.contains("/picker") -> "Photo Picker"
+            authority.contains("externalstorage.documents") -> "Files / Storage"
+            authority.contains("media") -> "Media Gallery"
+            authority.isNotBlank() -> authority.substringAfterLast('.').replaceFirstChar { it.uppercase(Locale.US) }
+            else -> "Gallery / Content URI"
+        }
+
+        val folderDetail = listOfNotNull(
+            relPath?.takeIf { it.isNotBlank() },
+            docFolder?.takeIf { it.isNotBlank() && it != relPath },
+            bucketName?.takeIf { it.isNotBlank() && !it.equals(originPrefix, ignoreCase = true) && relPath?.contains(it, ignoreCase = true) != true }
+        ).firstOrNull()
+
+        return if (folderDetail != null) {
+            "$originPrefix • $folderDetail"
+        } else {
+            originPrefix
+        }
     }
 
     private fun mimeToDefaultExtension(mime: String): String {

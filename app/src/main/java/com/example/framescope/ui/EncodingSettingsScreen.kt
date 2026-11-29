@@ -60,14 +60,14 @@ import com.example.framescope.ui.components.NeumorphicGlassCard
 import com.example.framescope.ui.components.NeumorphicIconButton
 import com.example.framescope.ui.theme.FrameScopeColors
 
-private data class FixedEncodingSpecItem(
+internal data class FixedEncodingSpecItem(
     val title: String,
     val value: String,
     val subtitle: String? = null,
     val icon: ImageVector
 )
 
-private val COMMON_SPEC_ITEMS = listOf(
+internal val COMMON_SPEC_ITEMS = listOf(
     FixedEncodingSpecItem(
         title = "Bitrate Mode",
         value = "VBR (Variable Bitrate)",

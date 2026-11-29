@@ -120,6 +120,12 @@ data class ImportedMediaInfo(
     val locationLat: Float? = null,
     val locationLon: Float? = null,
     val sourceVideoMime: String? = null,
+    val fileSizeBytes: Long? = null,
+    val sourceOriginLabel: String? = null,
+    val audioMime: String? = null,
+    val audioChannelCount: Int? = null,
+    val audioSampleRateHz: Int? = null,
+    val audioBitrateBps: Long? = null,
     val imageExportOptions: List<ImageExportFormatOption> = emptyList(),
     val videoExportOptions: List<VideoExportFormatOption> = emptyList()
 )
