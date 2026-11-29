@@ -242,7 +242,7 @@ class NativeMuxer(outputPath: String) {
             pendingVideo.clear()
             pendingAudio.clear()
             if (started) {
-                if (wroteAnySample) {
+                if (wroteAnySample && videoTrack >= 0) {
                     runCatching { muxer.stop() }
                 }
                 started = false

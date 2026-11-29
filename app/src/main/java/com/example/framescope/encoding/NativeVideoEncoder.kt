@@ -168,6 +168,7 @@ class NativeVideoEncoder(
             attempts.indices.toList()
         }
 
+        var currentCodec = mediaCodec
         var lastError: Throwable? = null
         for ((loopPos, attemptIdx) in orderedIndices.withIndex()) {
             val attempt = attempts[attemptIdx]
@@ -188,10 +189,16 @@ class NativeVideoEncoder(
 
             val result = runCatching {
                 if (loopPos > 0) {
-                    mediaCodec.reset()
+                    runCatching { currentCodec.release() }
+                    currentCodec = if (resolvedSpec.codecName != null) {
+                        MediaCodec.createByCodecName(resolvedSpec.codecName)
+                    } else {
+                        MediaCodec.createEncoderByType(activeMime)
+                    }
+                    codec = currentCodec
                 }
-                attachCallback(mediaCodec, handler)
-                mediaCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                attachCallback(currentCodec, handler)
+                currentCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
             if (result.isSuccess) {
                 verifiedConfigIndexCache[cacheKey] = attemptIdx
